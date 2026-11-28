@@ -17,8 +17,12 @@ public struct UsageProviderSpec: Sendable {
     public let name: String
     /// The card's badge: "Ag", "Cx".
     public let initials: String
-    /// The card's tint (header gradient and badge).
+    /// The card's tint (badge and border).
     public let tint: Color
+    /// Brighter header wash in light mode; matches `tint` in dark mode.
+    public let washTint: Color
+    /// Deep same-hue header ink for light mode.
+    public let lightHeaderInk: Color
     public let models: UsageModelNaming
     /// "Gemini API prices", "OpenAI API prices".
     public let prices: String
@@ -41,7 +45,11 @@ public struct UsageProviderSpec: Sendable {
     }
 
     public var cardStyle: UsageLimitCardStyle {
-        UsageLimitCardStyle(tint: self.tint, initials: self.initials)
+        UsageLimitCardStyle(
+            tint: self.tint,
+            washTint: self.washTint,
+            lightHeaderInk: self.lightHeaderInk,
+            initials: self.initials)
     }
 
     /// The provider's block in the summary, or nil when the collector did not write one.
@@ -88,6 +96,8 @@ public struct UsageProviderSpec: Sendable {
         name: "Antigravity",
         initials: "Ag",
         tint: UsagePalette.dynamic(light: 0x2F8A4F, dark: 0x6CCB8C),
+        washTint: UsagePalette.dynamic(light: 0x52C97C, dark: 0x6CCB8C),
+        lightHeaderInk: UsagePalette.dynamic(light: 0x134E29, dark: 0xFFFFFF),
         models: .gemini,
         prices: "Gemini API prices",
         source: "this Mac's Antigravity files",
@@ -101,6 +111,8 @@ public struct UsageProviderSpec: Sendable {
         name: "Codex",
         initials: "Cx",
         tint: UsagePalette.dynamic(light: 0x23798A, dark: 0x5CC0CE),
+        washTint: UsagePalette.dynamic(light: 0x4EC3D6, dark: 0x5CC0CE),
+        lightHeaderInk: UsagePalette.dynamic(light: 0x124754, dark: 0xFFFFFF),
         models: .openai,
         prices: "OpenAI API prices",
         source: "this Mac's Codex sessions",

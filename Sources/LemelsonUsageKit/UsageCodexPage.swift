@@ -116,7 +116,11 @@ public struct UsageCodexPage {
             let style = Self.style(of: entry, position: position, in: original)
             styles[entry.account.uuid] = names?[entry.account.uuid.lowercased()].map { name in
                 UsageLimitCardStyle(
-                    tint: style.tint, initials: Self.privateBadge(name, position: position), active: style.active)
+                    tint: style.tint,
+                    washTint: style.washTint,
+                    lightHeaderInk: style.lightHeaderInk,
+                    initials: Self.privateBadge(name, position: position),
+                    active: style.active)
             } ?? style
         }
         let series = Self.accountSeries(originals, in: original).map { line in

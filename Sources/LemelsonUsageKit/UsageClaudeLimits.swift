@@ -15,12 +15,30 @@ public enum UsageAccountTint: String, CaseIterable, Sendable {
         self.init(rawValue: account.displayName.lowercased())
     }
 
-    /// Hex colors for light and dark appearance.
+    /// Hex colors for light and dark appearance (badge, border, and charts).
     public var hex: (light: UInt32, dark: UInt32) {
         switch self {
         case .lemelson: (0x6946B6, 0xA98BFF)
         case .misha: (0x2461B7, 0x62A8FF)
         case .magomed: (0x526C25, 0xADC46D)
+        }
+    }
+
+    /// Brighter header wash hex in light mode so the tint stays fresh; dark mode keeps `hex.dark`.
+    public var washHex: (light: UInt32, dark: UInt32) {
+        switch self {
+        case .lemelson: (0xA27EFF, 0xA98BFF)
+        case .misha: (0x549EFF, 0x62A8FF)
+        case .magomed: (0x9AC24C, 0xADC46D)
+        }
+    }
+
+    /// Deep same-hue header ink for light mode (high contrast against `washHex.light` at 34%).
+    public var lightInkHex: UInt32 {
+        switch self {
+        case .lemelson: 0x3D1F80
+        case .misha: 0x123B78
+        case .magomed: 0x2D400D
         }
     }
 
@@ -34,6 +52,14 @@ public enum UsageAccountTint: String, CaseIterable, Sendable {
 
     public var color: Color {
         UsagePalette.dynamic(light: self.hex.light, dark: self.hex.dark)
+    }
+
+    public var washColor: Color {
+        UsagePalette.dynamic(light: self.washHex.light, dark: self.washHex.dark)
+    }
+
+    public var lightHeaderInk: Color {
+        UsagePalette.dynamic(light: self.lightInkHex, dark: 0xFFFFFF)
     }
 
     /// Claude Limits' card order: the active account first, then these, then everyone else.
@@ -65,7 +91,12 @@ extension UsageLimitCardStyle {
     /// position (`fallbackIndex`) and the first two letters of their name. Shared by Claude and Codex Limits.
     public init(account: UsagePanelState.Account, fallbackIndex: Int) {
         if let known = UsageAccountTint(account: account) {
-            self.init(tint: known.color, initials: known.initials, active: account.isActive)
+            self.init(
+                tint: known.color,
+                washTint: known.washColor,
+                lightHeaderInk: known.lightHeaderInk,
+                initials: known.initials,
+                active: account.isActive)
         } else {
             self.init(
                 tint: UsagePalette.account(fallbackIndex),

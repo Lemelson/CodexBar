@@ -31,12 +31,25 @@ public enum UsageLimitReading {
 /// their `UsageProviderSpec`.
 public struct UsageLimitCardStyle: Sendable {
     public let tint: Color
+    /// The colour painted behind the card header and its spill: matches `tint` in dark mode, and uses a
+    /// brighter hue of the same family in light mode so the wash stays fresh instead of muddying black ink.
+    public let washTint: Color
+    /// Deep same-hue ink for the header's name and trailing labels in light mode; nil keeps standard ink.
+    public let lightHeaderInk: Color?
     public let initials: String
     /// Draws the tinted border and the dot after the name: the Claude account signed in now.
     public let active: Bool
 
-    public init(tint: Color, initials: String, active: Bool = false) {
+    public init(
+        tint: Color,
+        washTint: Color? = nil,
+        lightHeaderInk: Color? = nil,
+        initials: String,
+        active: Bool = false)
+    {
         self.tint = tint
+        self.washTint = washTint ?? tint
+        self.lightHeaderInk = lightHeaderInk
         self.initials = initials
         self.active = active
     }
@@ -73,7 +86,8 @@ struct UsageLimitCardSlice: ViewModifier {
                     Color.primary.opacity(self.scheme == .dark ? 0.044 : 0.045)
                         .overlay(alignment: .top) {
                             if self.spill {
-                                UsageLimitCardWash.spill(self.style.tint).frame(height: UsageLimitCardWash.spillHeight)
+                                UsageLimitCardWash.spill(self.style.washTint, scheme: self.scheme)
+                                    .frame(height: UsageLimitCardWash.spillHeight)
                             }
                         }
                 }
@@ -100,8 +114,10 @@ struct UsageLimitCardSlice: ViewModifier {
 /// of a header's height into the first row. The header and that row are separate menu rows, so each draws its
 /// part of the one gradient (the header from the top to `edge`, the row from `edge` to the end).
 enum UsageLimitCardWash {
-    /// Opacity at the very top (the first design had 0.40).
-    static let strength = 0.56
+    /// Opacity at the very top in dark mode (the first design had 0.40).
+    static let darkStrength = 0.56
+    /// Opacity at the very top in light mode: bright hues at 0.34 stay luminous without darkening the ink.
+    static let lightStrength = 0.34
     /// How far the wash reaches, in header heights.
     static let reach = 1.2
     /// The part below the header, in points: the reach past a single-line header (41 pt).
@@ -112,24 +128,30 @@ enum UsageLimitCardWash {
     /// The bottom of the header as a share of the whole wash.
     private static let edge = 1 / reach
 
+    static func strength(for scheme: ColorScheme) -> Double {
+        scheme == .dark ? self.darkStrength : self.lightStrength
+    }
+
     /// Opacity at `x`: 0 is the top of the header, 1 the end of the wash.
-    static func opacity(_ x: Double) -> Double {
+    static func opacity(_ x: Double, scheme: ColorScheme = .dark) -> Double {
         let share = x <= self.knee
             ? 1 - (1 - self.kneeShare) * x / self.knee
             : self.kneeShare * (1 - (x - self.knee) / (1 - self.knee))
-        return self.strength * min(1, max(0, share))
+        return self.strength(for: scheme) * min(1, max(0, share))
     }
 
-    static func header(_ tint: Color) -> LinearGradient {
+    static func header(_ tint: Color, scheme: ColorScheme = .dark) -> LinearGradient {
         LinearGradient(
-            stops: [0, self.knee, self.edge].map { .init(color: tint.opacity(self.opacity($0)), location: $0 / self.edge) },
+            stops: [0, self.knee, self.edge].map {
+                .init(color: tint.opacity(self.opacity($0, scheme: scheme)), location: $0 / self.edge)
+            },
             startPoint: .top,
             endPoint: .bottom)
     }
 
-    static func spill(_ tint: Color) -> LinearGradient {
+    static func spill(_ tint: Color, scheme: ColorScheme = .dark) -> LinearGradient {
         LinearGradient(
-            colors: [tint.opacity(self.opacity(self.edge)), tint.opacity(0)],
+            colors: [tint.opacity(self.opacity(self.edge, scheme: scheme)), tint.opacity(0)],
             startPoint: .top,
             endPoint: .bottom)
     }
@@ -215,7 +237,13 @@ public struct UsageLimitCardHeader: View {
         return parts.joined(separator: ", ")
     }
 
+    private var lightInk: Color? {
+        self.scheme == .light ? self.style.lightHeaderInk : nil
+    }
+
     public var body: some View {
+        let titleInk = self.lightInk.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary)
+        let secondaryInk = self.lightInk.map { AnyShapeStyle($0.opacity(0.76)) } ?? AnyShapeStyle(.secondary)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Text(self.style.initials)
@@ -226,6 +254,7 @@ public struct UsageLimitCardHeader: View {
                     .accessibilityHidden(true)
                 Text(self.name)
                     .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(titleInk)
                     .lineLimit(1)
                     .layoutPriority(2)
                 if self.style.active {
@@ -250,19 +279,19 @@ public struct UsageLimitCardHeader: View {
                             .layoutPriority(1)
                     }
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(1)
             }
             if let note {
                 Text(note.text)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(note.isWarning ? AnyShapeStyle(UsagePalette.warning) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(note.isWarning ? AnyShapeStyle(UsagePalette.warning) : secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background { UsageLimitCardWash.header(self.style.tint) }
+        .background { UsageLimitCardWash.header(self.style.washTint, scheme: self.scheme) }
         .modifier(UsageLimitCardSlice(style: self.style, width: self.width, first: true, last: !self.hasLimits))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(self.accessibilitySummary)
