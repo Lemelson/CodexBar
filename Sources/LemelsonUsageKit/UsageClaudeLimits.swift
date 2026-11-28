@@ -100,6 +100,8 @@ extension UsageLimitCardStyle {
         } else {
             self.init(
                 tint: UsagePalette.account(fallbackIndex),
+                washTint: UsagePalette.accountWash(fallbackIndex),
+                lightHeaderInk: UsagePalette.accountLightHeaderInk(fallbackIndex),
                 initials: String(account.displayName.prefix(2)).capitalized,
                 active: account.isActive)
         }

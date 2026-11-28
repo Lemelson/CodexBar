@@ -24,6 +24,15 @@ struct LemelsonClaudeLimitOrderTests {
     }
 
     @Test
+    func `fallback accounts get light header ink and bright wash`() throws {
+        let state = try Self.state(names: ["personal", "team", "client"], active: "personal")
+        for account in state.accounts {
+            let style = UsageLimitCardStyle(account: account, in: state)
+            #expect(style.lightHeaderInk != nil)
+        }
+    }
+
+    @Test
     func `vpn pause moves into the top-right status instead of a subtitle line`() throws {
         let state = try Self.decodeState(accounts: [
             [

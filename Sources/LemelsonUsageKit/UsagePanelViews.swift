@@ -62,8 +62,32 @@ public enum UsagePalette {
         UsagePalette.dynamic(light: 0xD6409F, dark: 0xF472B6),
     ]
 
+    /// Brighter header wash hexes for fallback accounts in light mode; dark mode matches `accounts`.
+    public static let accountWashes: [Color] = [
+        UsagePalette.dynamic(light: 0xFF9852, dark: 0xFF8A3D),
+        UsagePalette.dynamic(light: 0x549EFF, dark: 0x5B9BFF),
+        UsagePalette.dynamic(light: 0x8BC94B, dark: 0xA3E635),
+        UsagePalette.dynamic(light: 0xF78AC4, dark: 0xF472B6),
+    ]
+
+    /// Deep same-hue header ink for fallback accounts in light mode (WCAG AAA on 34% `accountWashes`).
+    public static let accountLightHeaderInks: [Color] = [
+        UsagePalette.dynamic(light: 0x6E2700, dark: 0xFFFFFF),
+        UsagePalette.dynamic(light: 0x123B78, dark: 0xFFFFFF),
+        UsagePalette.dynamic(light: 0x24420A, dark: 0xFFFFFF),
+        UsagePalette.dynamic(light: 0x6B1347, dark: 0xFFFFFF),
+    ]
+
     public static func account(_ index: Int) -> Color {
         self.accounts[index % self.accounts.count]
+    }
+
+    public static func accountWash(_ index: Int) -> Color {
+        self.accountWashes[index % self.accountWashes.count]
+    }
+
+    public static func accountLightHeaderInk(_ index: Int) -> Color {
+        self.accountLightHeaderInks[index % self.accountLightHeaderInks.count]
     }
 
     /// A provider page's models (Antigravity, Codex), most used first: the account colors in another order,
