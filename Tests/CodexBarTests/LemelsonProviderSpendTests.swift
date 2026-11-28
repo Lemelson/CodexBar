@@ -174,18 +174,18 @@ struct LemelsonProviderSpendTests {
         #expect(unknown.rows.contains { $0.part == .limit(.week) })
         // The collector's own name: "account", the first 12 hex characters of the key's SHA-256
         // (usage/quota_provider.py account_hash). The same account passes, another one gets the notice.
-        let real = "codex:v1:provider-account:16f67a35-0ccf-4275-b37e-2a012624a6d6"
+        let real = "codex:v1:provider-account:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
         let hashed = try LemelsonProviderBlockTests.state(
-            key: "codex", block: Self.block(extra: ["quotaSource": ["account": "b77c53f4e468"]]))
+            key: "codex", block: Self.block(extra: ["quotaSource": ["account": "fe3408767fda"]]))
         let parsed = try #require(hashed.codex)
-        #expect(parsed.quotaSource?.accountKey == "b77c53f4e468")
+        #expect(parsed.quotaSource?.accountKey == "fe3408767fda")
         #expect(!UsageProviderPage.limitsOfAnotherAccount(parsed, shown: real))
         #expect(UsageProviderPage.limitsOfAnotherAccount(parsed, shown: "codex:v1:provider-account:other"))
         // Antigravity: its block filed under "antigravity", read by the Antigravity page. CodexBar's key there
         // is a 64-hex digest; the collector names it by the first 12 hex of the digest's own SHA-256.
-        let digest = "4b32437a24c18ef0a8c42f256f2a7309e0bc788adea89b2efea7ccb1c9896dcf"
+        let digest = "574e9c82ce13f8ce12a19476ede4bb86782ad1e39b720e125fe7b97cd6e888ed"
         let antigravity = try LemelsonProviderBlockTests.state(
-            key: "antigravity", block: Self.block(extra: ["quotaSource": ["account": "f69e38e798ab"]]))
+            key: "antigravity", block: Self.block(extra: ["quotaSource": ["account": "005c7b94bef0"]]))
         #expect(antigravity.codex == nil)
         let gemini = try #require(antigravity.antigravity)
         #expect(!UsageProviderPage.limitsOfAnotherAccount(gemini, shown: digest))
@@ -197,21 +197,21 @@ struct LemelsonProviderSpendTests {
         #expect(stranger.rows.contains { $0.part == .notice })
         // A name too short to be the hash is compared as a key only.
         let short = try LemelsonProviderBlockTests.state(
-            key: "codex", block: Self.block(extra: ["quotaSource": ["account": "b77c"]]))
+            key: "codex", block: Self.block(extra: ["quotaSource": ["account": "fe34"]]))
         #expect(try UsageProviderPage.limitsOfAnotherAccount(#require(short.codex), shown: real))
     }
 
     @Test @MainActor
     func `another account's numbers hide the plan, the reading age and plan worth, not the spend`() throws {
         let block = Self.block(extra: [
-            "quotaSource": ["account": "b77c53f4e468"],
+            "quotaSource": ["account": "fe3408767fda"],
             "value": ["confident": true, "planName": "Plus", "planPriceUsd": 20, "monthUsd": 289, "timesPrice": 14.5,
                       "byModel": []],
         ])
         let state = try LemelsonProviderBlockTests.state(key: "codex", block: block)
         let mine = try #require(UsageProviderPage(
             spec: .codex, state: state, now: Self.now, width: 310,
-            accountKey: "codex:v1:provider-account:16f67a35-0ccf-4275-b37e-2a012624a6d6"))
+            accountKey: "codex:v1:provider-account:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
         #expect(mine.valueRow != nil)
         let header = try #require(mine.rows.first { $0.part == .header })
         #expect(!header.heightFingerprint.contains(":other"))

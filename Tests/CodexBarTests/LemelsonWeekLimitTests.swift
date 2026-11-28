@@ -2,7 +2,7 @@ import Foundation
 @testable import LemelsonUsageKit
 import Testing
 
-// lemelson: a past week whose limit was last read early (Magomed, Nov 9–16 2026: 26% on Nov 11, then no
+// lemelson: a past week whose limit was last read early (e.g. 26% two days into the week, then no
 // readings) while this Mac's spend alone is worth more. Others are unknown there, not zero.
 struct LemelsonWeekLimitTests {
     static func week(_ fields: [String: Any]) throws -> UsagePanelState.Week {

@@ -56,7 +56,7 @@ struct LemelsonUsageQuotaLiveTests {
     @Test
     func `account key goes last, is never an e-mail, and a new account writes a line at once`() {
         let base = self.reading(7)
-        let key = "codex:v1:provider-account:16f67a35"
+        let key = "codex:v1:provider-account:aaaaaaaa"
         let owned = Reading(ts: 7, fiveHour: base.fiveHour, week: base.week, plan: "Plus", account: key)
         #expect(owned.jsonLine.hasSuffix(", \"plan\": \"Plus\", \"account\": \"\(key)\"}\n"))
         #expect(Reading(jsonLine: owned.jsonLine) == owned)
