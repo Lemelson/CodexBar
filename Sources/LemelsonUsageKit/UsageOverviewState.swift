@@ -121,18 +121,22 @@ public final class UsageOverviewSelection: ObservableObject {
 /// Codex and Antigravity together. A provider whose block is missing or failed (`error`) adds nothing to the
 /// chart and its row says so in one quiet line.
 ///
-/// Models of the three providers share one list ("Opus", "Fable", "Sol", "Neon"...): every period shows its
-/// three leaders and "Other" (when there are more than four models), so a period switch or a zoom never
+/// Models of the three providers share one list ("Opus", "Fable", "Sol", "Neon"...): every model with at least
+/// `minShare` of some preset period's spend gets a named row (at least `namedRows`, at most `maxNamedRows`),
+/// the rest share "Other"; every period and zoom shows that many leaders, so a period switch or a zoom never
 /// changes the number of rows. Opus is always orange and Fable violet; the other leaders take the free colors
 /// in rank order, none of them twice.
 public struct UsageOverviewSpend: Sendable, Equatable {
     /// The chart id of Overview's per-day chart; its day panel is `UsageDayDetailCatalog.panelKey(for:)`.
     public static let defaultChartID = "lemelsonOverview-spend"
 
-    /// Named model rows in the menu; with more models than this plus one, the rest share "Other".
+    /// The fewest named model rows in the menu; with more models than the named rows plus one, the rest
+    /// share "Other".
     static let namedRows = 3
-    /// Named model rows of the day panel (one more than the menu: a day's own fourth model).
-    static let dayNamedRows = 4
+    /// The most named model rows: one per distinct color (Opus, Fable and the free colors).
+    static let maxNamedRows = 2 + freeColors.count
+    /// A model with at least this share of a preset period's dollars gets a named row of its own.
+    static let minShare = 0.03
     /// Colors for the leading models other than Opus and Fable, in rank order. Placed so non-Claude leaders
     /// take blue, teal, yellow and pink before lime (keeping Codex models visually distinct from Antigravity's
     /// lime green when both appear in the same day detail card), and staying apart on a warm screen.
@@ -177,7 +181,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         public let period: UsageSpendPeriod
         let providerChart: UsageDayChartData
         let modelChart: UsageDayChartData
-        /// Three leaders and "Other" (more than four models), otherwise one row per model.
+        /// The leaders (`namedCount` of them) and "Other" when more models are left, otherwise one row per model.
         let rows: [UsageModelLine]
         let providerRows: [UsageModelLine]
         public let whole: UsageModelUse
@@ -366,6 +370,8 @@ public struct UsageOverviewSpend: Sendable, Equatable {
     /// Stable model colors assigned once from the 180-day ranking so a model keeps one color across periods and days.
     private let palette: [String: UsageSeriesColor]
     private let hasOther: Bool
+    /// Named model rows of every period and zoom (`namedCount(for:order:)`).
+    private let namedCount: Int
     private let unpriced: Set<String>
 
     public init(state: UsagePanelState, now: Date) {
@@ -480,7 +486,8 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         let longest = splits[.d180] ?? [:]
         let order = Self.ranked(Array(longest.keys), by: longest)
         let palette = Self.colors(for: order)
-        let hasOther = order.count > Self.namedRows + 1
+        let namedCount = Self.namedCount(for: Array(splits.values), order: order)
+        let hasOther = order.count > namedCount + 1
 
         // The history starts at the first call on record of any provider.
         let firstUse = days.first { !$0.total.isZero }.map(\.date)
@@ -504,6 +511,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         self.order = order
         self.palette = palette
         self.hasOther = hasOther
+        self.namedCount = namedCount
         self.unpriced = unpriced
 
         let periodStarts = Dictionary(uniqueKeysWithValues: UsageSpendPeriod.allCases.map {
@@ -525,6 +533,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
                 palette: palette,
                 labels: labels,
                 hasOther: hasOther,
+                namedCount: namedCount,
                 shownKinds: shownKinds,
                 unpriced: unpriced)
         }
@@ -565,12 +574,17 @@ public struct UsageOverviewSpend: Sendable, Equatable {
 
     /// Row slots of the model rows: the same in every period and zoom.
     var rowCount: Int {
-        self.hasOther ? Self.namedRows + 1 : self.order.count
+        self.hasOther ? self.namedCount + 1 : self.order.count
     }
 
     /// Row slots of the day panel's model section.
     var dayRowCount: Int {
-        self.hasOther ? Self.dayNamedRows + 1 : self.order.count
+        self.hasOther ? self.dayNamedCount + 1 : self.order.count
+    }
+
+    /// Named model rows of the day panel: one more than the menu (a day's own extra model), within the colors.
+    private var dayNamedCount: Int {
+        min(self.namedCount + 1, Self.maxNamedRows)
     }
 
     // MARK: Zoom
@@ -589,6 +603,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
             palette: self.palette,
             labels: self.labels,
             hasOther: self.hasOther,
+            namedCount: self.namedCount,
             shownKinds: self.shownKinds,
             unpriced: self.unpriced)
     }
@@ -629,6 +644,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
                 split: Self.sum(self.days.filter { range.contains($0.key) }.map(\.byModel)),
                 order: self.order,
                 hasOther: self.hasOther,
+                namedCount: self.namedCount,
                 palette: self.palette)
         } ?? self[period].plan
         let day = self.dayIndex[key].map { self.days[$0] }
@@ -664,7 +680,8 @@ public struct UsageOverviewSpend: Sendable, Equatable {
                 byAccount[index] = byAccount[index] + use
             }
         }
-        let base = Self.rowPlan(split: split, order: self.order, hasOther: self.hasOther, palette: self.palette)
+        let base = Self.rowPlan(
+            split: split, order: self.order, hasOther: self.hasOther, namedCount: self.namedCount, palette: self.palette)
         let plan = self.dayPlan(base, uses: split)
         let summary = UsageDayStats.summary(range: range, days: self.dayTotals)
         return UsageRangeDetailPreview(
@@ -710,7 +727,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         let active = Self.ranked(self.order.filter { !(uses[$0]?.isZero ?? true) }, by: uses)
         let fallback = base.named + self.order.filter { !base.named.contains($0) }
         let ordered = active + fallback.filter { !active.contains($0) }
-        let named = self.hasOther ? Array(ordered.prefix(Self.dayNamedRows)) : ordered
+        let named = self.hasOther ? Array(ordered.prefix(self.dayNamedCount)) : ordered
         let colors = Self.colors(for: named, preferred: self.palette)
         return RowPlan(named: named, rest: self.order.filter { !named.contains($0) }, colors: colors)
     }
@@ -773,17 +790,30 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         }
     }
 
-    /// The split's leaders by rank, then the models without use in it in history order; past `namedRows`
+    /// How many models get a named row: those with at least `minShare` of any preset period's dollars, never
+    /// fewer than `namedRows` nor more than `maxNamedRows`; one model left over joins the named rows instead
+    /// of becoming "Other" alone.
+    static func namedCount(for splits: [[String: UsageModelUse]], order: [String]) -> Int {
+        let qualifying = splits.map { split in
+            let total = split.values.reduce(0) { $0 + $1.usd }
+            guard total > 0 else { return 0 }
+            return split.values.filter { $0.usd / total >= Self.minShare - 1e-9 }.count
+        }.max() ?? 0
+        return min(max(qualifying, Self.namedRows), Self.maxNamedRows)
+    }
+
+    /// The split's leaders by rank, then the models without use in it in history order; past `namedCount`
     /// (with more than one model left) the rest share "Other".
     static func rowPlan(
         split: [String: UsageModelUse],
         order: [String],
         hasOther: Bool,
+        namedCount: Int = UsageOverviewSpend.namedRows,
         palette: [String: UsageSeriesColor] = [:]) -> RowPlan
     {
         let used = Self.ranked(order.filter { !(split[$0]?.isZero ?? true) }, by: split)
         let ranked = used + order.filter { !used.contains($0) }
-        let named = hasOther ? Array(ranked.prefix(Self.namedRows)) : ranked
+        let named = hasOther ? Array(ranked.prefix(namedCount)) : ranked
         return RowPlan(
             named: named,
             rest: ranked.filter { !named.contains($0) },
@@ -853,10 +883,11 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         palette: [String: UsageSeriesColor],
         labels: [String: String],
         hasOther: Bool,
+        namedCount: Int,
         shownKinds: [UsageOverviewProviderKind],
         unpriced: Set<String>) -> Period
     {
-        let plan = Self.rowPlan(split: split, order: order, hasOther: hasOther, palette: palette)
+        let plan = Self.rowPlan(split: split, order: order, hasOther: hasOther, namedCount: namedCount, palette: palette)
         var providerBars: [UsageDayChartData.Bar] = []
         var providerTotals: [UsageOverviewProviderKind: UsageModelUse] = [:]
         var modelBars: [UsageDayChartData.Bar] = []

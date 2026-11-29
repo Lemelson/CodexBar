@@ -653,12 +653,32 @@ struct LemelsonOverviewSpendTests {
     }
 
     @Test
-    func `switching spend breakdown preserves room for four model rows and the Other note`() throws {
+    func `every model with at least three percent of a period gets a named row`() {
+        func use(_ usd: Double) -> UsageModelUse {
+            UsageModelUse(usd: usd, tokens: 1)
+        }
+        let order = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+        // 180 days: a 40, b 30, c 12, d 7, e 3 (exactly 3%), f 2.9, rest tiny.
+        let long = ["a": use(400), "b": use(300), "c": use(120), "d": use(70), "e": use(30), "f": use(29),
+                    "g": use(20), "h": use(15), "i": use(10), "j": use(6)]
+        // 30 days: only three models above 3%.
+        let short = ["a": use(90), "b": use(8), "c": use(2)]
+        #expect(UsageOverviewSpend.namedCount(for: [long, short], order: order) == 5)
+        #expect(UsageOverviewSpend.namedCount(for: [short], order: order) == UsageOverviewSpend.namedRows)
+        let many = Dictionary(uniqueKeysWithValues: order.map { ($0, use(10)) })
+        #expect(UsageOverviewSpend.namedCount(for: [many], order: order) == UsageOverviewSpend.maxNamedRows)
+        let plan = UsageOverviewSpend.rowPlan(split: long, order: order, hasOther: true, namedCount: 5)
+        #expect(plan.named == ["a", "b", "c", "d", "e"])
+        #expect(Set(plan.colors.values).count == 5)
+    }
+
+    @Test
+    func `switching spend breakdown preserves room for every model row`() throws {
         let spend = try UsageOverviewSpend(state: Self.overviewState(), now: F.now)
         let data = spend[.d60]
-        #expect(data.rows.count == 4)
-        #expect(data.rows.last?.label == "Other")
-        let note = try #require(data.otherNote(naming: 0))
+        // Five models reach 3% of some period; the one left over joins them instead of an "Other" of one.
+        #expect(data.rows.map(\.label) == ["Opus", "Neon", "Sol 6.1", "Fable", "Sol 6.2", "Auto Review"])
+        #expect(data.otherNote(naming: 0) == nil)
         #expect(data.providerRows.count == 3)
         let selection = UsageOverviewSelection(defaults: LemelsonSplitFixtures.defaults())
         let stack = UsageOverviewBreakdownStack(data: data, chartID: "overview-height-test", selection: selection)
@@ -669,7 +689,7 @@ struct LemelsonOverviewSpendTests {
         selection.breakdown = .models
         let models = try #require(ImageRenderer(content: stack).nsImage)
 
-        let modelTable = UsageModelRows(title: "By model · 60D", lines: data.rows, total: data.whole.usd, notes: [note])
+        let modelTable = UsageModelRows(title: "By model · 60D", lines: data.rows, total: data.whole.usd, notes: [])
             .frame(width: 270)
         let tableHeight = try #require(ImageRenderer(content: modelTable).nsImage).size.height
         #expect(providers.size.height == models.size.height)
