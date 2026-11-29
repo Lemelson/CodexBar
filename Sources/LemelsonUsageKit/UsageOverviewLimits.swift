@@ -239,15 +239,17 @@ public struct UsageOverviewAccountLimitRow: View {
     let entry: UsageOverviewLimitAccount
     let now: Date
     let width: CGFloat
+    let startsProviderGroup: Bool
     @Environment(\.usageRowHighlighted) private var highlighted
 
-    /// Every account row has this height, with a bar or with a note.
+    /// An account row with a bar or a note, plus a small inset at provider boundaries.
     public static let height: CGFloat = 38
 
-    public init(entry: UsageOverviewLimitAccount, now: Date, width: CGFloat) {
+    public init(entry: UsageOverviewLimitAccount, now: Date, width: CGFloat, startsProviderGroup: Bool = false) {
         self.entry = entry
         self.now = now
         self.width = width
+        self.startsProviderGroup = startsProviderGroup
     }
 
     public var body: some View {
@@ -309,6 +311,14 @@ public struct UsageOverviewAccountLimitRow: View {
         .padding(.leading, 20)
         .padding(.trailing, 30)
         .frame(width: self.width, height: Self.height, alignment: .center)
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(entry.provider.color)
+                .frame(width: 3, height: 16)
+                .padding(.leading, 11)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .combine)
     }
 

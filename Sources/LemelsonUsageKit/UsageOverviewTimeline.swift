@@ -236,7 +236,7 @@ extension UsagePanelState.OverviewTimeline {
             self.usdOthers.flatMap { Self.value($0, at: index) }
         }
 
-        private static func value(_ series: [Double?], at index: Int) -> Double? {
+        fileprivate static func value(_ series: [Double?], at index: Int) -> Double? {
             guard !series.isEmpty else { return nil }
             var cursor = min(max(0, index), series.count - 1)
             while cursor >= 0 {
@@ -254,9 +254,11 @@ extension UsagePanelState.OverviewTimeline {
         public var combined: Series
         /// By `Entry.key`.
         public var accounts: [String: Series]
+        /// This Mac's spend with a known provider and no known account. Empty on older summaries.
+        var unattributedUsdByProvider: [String: [Double?]]
 
         enum CodingKeys: String, CodingKey {
-            case from, to, stepSec, combined, accounts
+            case from, to, stepSec, combined, accounts, unattributedUsdByProvider
         }
 
         /// The most grid points a range may have: the collector writes a few hundred. More (a step of a
@@ -281,6 +283,15 @@ extension UsagePanelState.OverviewTimeline {
             }
             self.combined = try keys.decode(Series.self, forKey: .combined)
             self.accounts = keys.lenient([String: Lenient<Series>].self, .accounts)?.compactMapValues(\.value) ?? [:]
+            self.unattributedUsdByProvider = keys
+                .lenient([String: Lenient<[Lenient<Double>]>].self, .unattributedUsdByProvider)?
+                .compactMapValues { series in
+                    series.value?.map { $0.value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+                } ?? [:]
+        }
+
+        func unattributedUsd(for provider: UsageOverviewProviderKind, at index: Int) -> Double {
+            Series.value(self.unattributedUsdByProvider[provider.rawValue] ?? [], at: index) ?? 0
         }
 
         /// How many grid points the range has: 1...`maxPoints` (the decoder checked the grid).

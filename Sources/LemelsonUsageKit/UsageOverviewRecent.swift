@@ -79,7 +79,7 @@ public enum UsageOverviewRecentSpan: String, CaseIterable, Identifiable, Sendabl
         }
     }
 
-    fileprivate func timeLabel(_ timestamp: Double) -> String {
+    func timeLabel(_ timestamp: Double) -> String {
         switch self {
         case .fourteenDays, .thirtyDays:
             UsageFormat.format(Date(timeIntervalSince1970: timestamp), "MMM d, HH:mm")
@@ -105,6 +105,29 @@ public enum UsageOverviewRecentUnit: String, CaseIterable, Identifiable, Sendabl
         switch self {
         case .usd: "API $"
         case .quotas: "Quotas"
+        }
+    }
+}
+
+/// Which curves the cumulative chart shows.
+public enum UsageOverviewRecentMode: String, CaseIterable, Identifiable, Sendable {
+    case split, providers
+
+    public var id: String {
+        self.rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .split: "Split"
+        case .providers: "Providers"
+        }
+    }
+
+    var heading: String {
+        switch self {
+        case .split: "You vs others · all accounts"
+        case .providers: "Cumulative usage by provider"
         }
     }
 }
@@ -176,6 +199,9 @@ public struct UsageOverviewRecent: Sendable, Equatable {
         public let to: Double
         public let tiles: [Tile]
         public let ticks: [Tick]
+        var providerLines: [ProviderLine] = []
+        var providerTop: Double = 1
+        var stepSec: Double = 0
 
         public var id: String {
             "\(self.span.rawValue)-\(self.unit.rawValue)"
@@ -210,7 +236,24 @@ public struct UsageOverviewRecent: Sendable, Equatable {
 
         /// The axis marks: zero, half-way and the top.
         public var axisMarks: [Double] {
-            [0, self.top / 2, self.top]
+            self.axisMarks(for: .split)
+        }
+
+        /// Use a square-root Y scale in Providers + API $ when providers span >= 6× (e.g. Claude $17k vs
+        /// Codex $193), so smaller providers stay legible above the baseline without distorting Quotas.
+        var providerUsesSqrtScale: Bool {
+            guard self.unit == .usd else { return false }
+            let positives = self.providerLines.compactMap(\.values.last).filter { $0 > 0 }
+            guard positives.count >= 2, let hi = positives.max(), let lo = positives.min() else { return false }
+            return hi / lo >= 6
+        }
+
+        func axisMarks(for mode: UsageOverviewRecentMode) -> [Double] {
+            let top = mode == .providers ? self.providerTop : self.top
+            if mode == .providers, self.providerUsesSqrtScale {
+                return [0, top / 4, top]
+            }
+            return [0, top / 2, top]
         }
 
         /// "$0", "$600", "$1,200" (the way Spend's charts write dollars); "0", "0.25", "0.5", "2.5", "5".
@@ -224,7 +267,11 @@ public struct UsageOverviewRecent: Sendable, Equatable {
         /// Room for the Y labels at the left: as wide as the longest one needs ("$600" fits the usual 30 pt,
         /// "$12,000" gets more), so a label is never cut at the chart's edge.
         public var gutter: CGFloat {
-            let longest = self.axisMarks.map { self.axisLabel($0).count }.max() ?? 0
+            self.gutter(for: .split)
+        }
+
+        func gutter(for mode: UsageOverviewRecentMode) -> CGFloat {
+            let longest = self.axisMarks(for: mode).map { self.axisLabel($0).count }.max() ?? 0
             return max(30, CGFloat(longest) * 5.4 + 7)
         }
     }
@@ -272,13 +319,13 @@ public struct UsageOverviewRecent: Sendable, Equatable {
     }
 
     public let timeline: UsagePanelState.OverviewTimeline?
-    /// Six layers (three spans in two units) with a timeline, none without one.
+    /// A layer per span and unit with a timeline, none without one.
     public let layers: [Layer]
     public let accounts: [AccountLine]
 
     /// The timeline has at least one range with samples: without one there is no chart to switch or point at.
     public var isAvailable: Bool {
-        self.layers.contains { !$0.points.isEmpty }
+        self.layers.contains { !$0.points.isEmpty || !$0.providerLines.isEmpty }
     }
 
     public init(state: UsagePanelState, accounts: [UsageOverviewLimitAccount] = []) {
@@ -360,6 +407,8 @@ extension UsageOverviewRecent {
             }
         }
         let highest = points.map(\.total).max() ?? 0
+        let providerLines = self.providerLines(unit: unit, range: range, entries: entries)
+        let providerHighest = providerLines.compactMap { $0.values.max() }.max() ?? 0
         return Layer(
             span: span,
             unit: unit,
@@ -368,7 +417,10 @@ extension UsageOverviewRecent {
             from: range.from,
             to: range.to,
             tiles: self.tiles(unit: unit, combined: combined, last: points.last, entries: entries),
-            ticks: self.ticks(span: span, from: range.from, to: range.to))
+            ticks: self.ticks(span: span, from: range.from, to: range.to),
+            providerLines: providerLines,
+            providerTop: self.roundTop(providerHighest, floor: unit == .usd ? 1 : 0.1),
+            stepSec: range.stepSec)
     }
 
     /// The closest round number at or above `value`, whose half is round too: 569 → 600, 0.61 → 0.8.
@@ -559,11 +611,10 @@ public struct UsageOverviewRecentView: View {
     let recent: UsageOverviewRecent
     let width: CGFloat
 
-    /// The row's height with a timeline, whatever the span and the unit: the menu never measures it twice.
-    public static let height: CGFloat = 236
+    /// Height budget including the fallback when the native controls need a third line.
+    public static let height: CGFloat = 300
     /// Without a timeline: the title and one note.
     public static let unavailableHeight: CGFloat = 70
-    static let title = "You vs others · all accounts"
 
     public init(recent: UsageOverviewRecent, width: CGFloat) {
         self.recent = recent
@@ -571,77 +622,96 @@ public struct UsageOverviewRecentView: View {
     }
 
     public var body: some View {
+        self.content(selection: .shared)
+            .frame(width: self.width, alignment: .topLeading)
+    }
+
+    func content(selection: UsageOverviewSelection) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(Self.title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-                .frame(height: 22)
             if self.recent.isAvailable {
-                HStack(alignment: .center) {
-                    UsageOverviewRecentSpanControl()
-                    Spacer(minLength: 6)
-                    UsageOverviewRecentUnitControl()
-                }
-                .frame(height: 20)
-                UsageOverviewRecentStack(recent: self.recent)
+                UsageOverviewRecentControls(selection: selection)
+                UsageOverviewRecentStack(recent: self.recent, selection: selection)
             } else {
+                Text(UsageOverviewRecentMode.split.heading)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .frame(height: 22)
                 UsageNote(text: UsageOverviewRecent.unavailableNote)
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .padding(.bottom, 5)
-        .frame(
-            width: self.width,
-            height: self.recent.isAvailable ? Self.height : Self.unavailableHeight,
-            alignment: .topLeading)
+        .frame(minHeight: self.recent.isAvailable ? nil : Self.unavailableHeight, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// The range control is a leaf of its own, so a switch re-renders nothing else.
-private struct UsageOverviewRecentSpanControl: View {
-    @ObservedObject private var selection = UsageOverviewSelection.shared
+private struct UsageOverviewRecentControls: View {
+    @ObservedObject var selection: UsageOverviewSelection
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(self.selection.recentMode.heading)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+                .frame(height: 22)
+            UsageSegmentedControl(
+                options: UsageOverviewRecentSpan.allCases,
+                title: \.title,
+                selection: self.$selection.recentSpan,
+                fillWidth: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    self.modeControl
+                    Spacer(minLength: 8)
+                    self.unitControl
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    self.modeControl
+                    self.unitControl
+                }
+            }
+        }
+    }
+
+    private var modeControl: some View {
         UsageSegmentedControl(
-            options: UsageOverviewRecentSpan.allCases,
+            options: UsageOverviewRecentMode.allCases,
             title: \.title,
-            selection: self.$selection.recentSpan)
+            selection: self.$selection.recentMode)
             .fixedSize()
     }
-}
 
-/// [API $ | Quotas].
-private struct UsageOverviewRecentUnitControl: View {
-    @ObservedObject private var selection = UsageOverviewSelection.shared
-
-    var body: some View {
+    private var unitControl: some View {
         UsageSegmentedControl(
-            options: Array(UsageOverviewRecentUnit.allCases),
+            options: UsageOverviewRecentUnit.allCases,
             title: \.title,
             selection: self.$selection.recentUnit)
             .fixedSize()
     }
 }
 
-/// All layers laid out, one visible. Only this leaf observes the span and the unit.
+/// All layers laid out, one visible. Only this leaf observes chart selection.
 private struct UsageOverviewRecentStack: View {
     let recent: UsageOverviewRecent
-    @ObservedObject private var selection = UsageOverviewSelection.shared
+    @ObservedObject var selection: UsageOverviewSelection
     @Environment(\.usageChartLayerShown) private var layerShown
 
     var body: some View {
         let span = self.selection.recentSpan
         let unit = self.selection.recentUnit
+        let selectedMode = self.selection.recentMode
         ZStack(alignment: .topLeading) {
-            ForEach(self.recent.layers) { layer in
-                let shown = layer.span == span && layer.unit == unit
-                UsageOverviewRecentLayerView(layer: layer)
-                    .equatable()
-                    .opacity(shown ? 1 : 0)
-                    .allowsHitTesting(shown)
-                    .accessibilityHidden(!shown)
-                    .environment(\.usageChartLayerShown, shown && self.layerShown)
+            ForEach(UsageOverviewRecentMode.allCases) { mode in
+                ForEach(self.recent.layers) { layer in
+                    let shown = layer.span == span && layer.unit == unit && mode == selectedMode
+                    UsageOverviewRecentLayerView(layer: layer, mode: mode)
+                        .equatable()
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                        .environment(\.usageChartLayerShown, shown && self.layerShown)
+                }
             }
         }
         .transaction { $0.animation = nil }
@@ -653,24 +723,29 @@ private struct UsageOverviewRecentStack: View {
 /// Tiles, hint and chart of one span in one unit. Pure data in, so `.equatable()` skips it on a switch.
 struct UsageOverviewRecentLayerView: View, Equatable {
     let layer: UsageOverviewRecent.Layer
+    let mode: UsageOverviewRecentMode
 
     static let tileHeight: CGFloat = 44
     static let hintHeight: CGFloat = 13
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                ForEach(self.layer.tiles) { tile in
-                    UsageOverviewRecentTile(tile: tile)
+            if self.mode == .providers {
+                UsageOverviewRecentProviderLegend(layer: self.layer)
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(self.layer.tiles) { tile in
+                        UsageOverviewRecentTile(tile: tile)
+                    }
                 }
+                .frame(height: Self.tileHeight)
+                UsageOverviewRecentHint(layer: self.layer)
+                    .frame(height: Self.hintHeight)
             }
-            .frame(height: Self.tileHeight)
-            UsageOverviewRecentHint(layer: self.layer)
-                .frame(height: Self.hintHeight)
-            UsageOverviewRecentChart(layer: self.layer)
+            UsageOverviewRecentChart(layer: self.layer, mode: self.mode)
                 .equatable()
                 .overlay {
-                    UsageOverviewRecentPointerOverlay(layer: self.layer)
+                    UsageOverviewRecentPointerOverlay(layer: self.layer, mode: self.mode)
                 }
         }
     }
@@ -790,17 +865,20 @@ struct UsageOverviewRecentGeometry {
     let plot: CGRect
     let count: Int
     let top: Double
+    let usesSqrtScale: Bool
 
-    init(size: CGSize, layer: UsageOverviewRecent.Layer) {
+    init(size: CGSize, layer: UsageOverviewRecent.Layer, mode: UsageOverviewRecentMode = .split) {
         // The gutter is the layer's own: as wide as its longest Y label.
-        let gutter = layer.gutter
+        let gutter = layer.gutter(for: mode)
+        let topPadding: CGFloat = mode == .providers ? 5 : 3
         self.plot = CGRect(
             x: gutter,
-            y: 3,
+            y: topPadding,
             width: max(1, size.width - gutter - Self.trailing),
-            height: Self.plotHeight - 3)
-        self.count = layer.points.count
-        self.top = layer.top
+            height: Self.plotHeight - topPadding)
+        self.count = mode == .providers ? layer.providerLines.first?.values.count ?? 0 : layer.points.count
+        self.top = mode == .providers ? layer.providerTop : layer.top
+        self.usesSqrtScale = mode == .providers && layer.providerUsesSqrtScale
     }
 
     func x(_ index: Int) -> CGFloat {
@@ -812,7 +890,9 @@ struct UsageOverviewRecentGeometry {
     }
 
     func y(_ value: Double) -> CGFloat {
-        self.plot.maxY - self.plot.height * CGFloat(min(1, max(0, value / self.top)))
+        let ratio = min(1, max(0, value / self.top))
+        let scaled = self.usesSqrtScale ? ratio.squareRoot() : ratio
+        return self.plot.maxY - self.plot.height * CGFloat(scaled)
     }
 
     /// The sample under an x position; nil outside the plot or without samples.
@@ -827,13 +907,18 @@ struct UsageOverviewRecentGeometry {
 /// and the total line with a dot at its end. Depends on its layer only: pointing never redraws it.
 struct UsageOverviewRecentChart: View, Equatable {
     let layer: UsageOverviewRecent.Layer
+    let mode: UsageOverviewRecentMode
 
     var body: some View {
         Canvas { context, size in
             let layer = self.layer
-            let geometry = UsageOverviewRecentGeometry(size: size, layer: layer)
+            let geometry = UsageOverviewRecentGeometry(size: size, layer: layer, mode: self.mode)
             let plot = geometry.plot
-            Self.drawAxes(in: &context, layer: layer, geometry: geometry)
+            Self.drawAxes(in: &context, layer: layer, mode: self.mode, geometry: geometry)
+            if self.mode == .providers {
+                Self.drawProviders(in: context, lines: layer.providerLines, geometry: geometry)
+                return
+            }
             let points = layer.points
             guard points.count >= 2 else { return }
 
@@ -889,13 +974,58 @@ struct UsageOverviewRecentChart: View, Equatable {
         .accessibilityHidden(true)
     }
 
+    private static func drawProviders(
+        in context: GraphicsContext,
+        lines: [UsageOverviewRecent.ProviderLine],
+        geometry: UsageOverviewRecentGeometry)
+    {
+        // Dashes keep Codex visible when its values run close to Antigravity on the same scale.
+        for series in lines.reversed() {
+            var path = Path()
+            for (index, value) in series.values.enumerated() {
+                let point = CGPoint(x: geometry.x(index), y: geometry.y(value))
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(
+                path,
+                with: .color(series.kind.color),
+                style: StrokeStyle(lineWidth: 1.8, lineJoin: .round, dash: series.kind == .codex ? [4, 2] : []))
+        }
+        if geometry.count > 0 {
+            self.drawProviderMarkers(in: context, lines: lines, geometry: geometry, index: geometry.count - 1)
+        }
+    }
+
+    fileprivate static func drawProviderMarkers(
+        in context: GraphicsContext,
+        lines: [UsageOverviewRecent.ProviderLine],
+        geometry: UsageOverviewRecentGeometry,
+        index: Int,
+        radius: CGFloat = 2.5)
+    {
+        for series in lines.reversed() {
+            guard let value = series.value(at: index) else { continue }
+            let center = CGPoint(x: geometry.x(index), y: geometry.y(value))
+            let markerRadius = series.kind == .codex ? radius + 0.8 : radius
+            let circle = Path(ellipseIn: CGRect(
+                x: center.x - markerRadius, y: center.y - markerRadius,
+                width: 2 * markerRadius, height: 2 * markerRadius))
+            if series.kind == .codex {
+                context.stroke(circle, with: .color(series.kind.color), lineWidth: 1.25)
+            } else {
+                context.fill(circle, with: .color(series.kind.color))
+            }
+        }
+    }
+
     private static func drawAxes(
         in context: inout GraphicsContext,
         layer: UsageOverviewRecent.Layer,
+        mode: UsageOverviewRecentMode,
         geometry: UsageOverviewRecentGeometry)
     {
         let plot = geometry.plot
-        for mark in layer.axisMarks {
+        for mark in layer.axisMarks(for: mode) {
             let y = geometry.y(mark)
             context.fill(
                 Path(CGRect(x: plot.minX, y: y - 0.25, width: plot.width, height: 0.5)),
@@ -924,14 +1054,15 @@ struct UsageOverviewRecentChart: View, Equatable {
 /// while its layer is the visible one. Hidden layers have no anchor, so they never react to the pointer.
 private struct UsageOverviewRecentPointerOverlay: View {
     let layer: UsageOverviewRecent.Layer
+    let mode: UsageOverviewRecentMode
     @Environment(\.usageChartLayerShown) private var shown
 
     var body: some View {
         GeometryReader { proxy in
-            let geometry = UsageOverviewRecentGeometry(size: proxy.size, layer: self.layer)
+            let geometry = UsageOverviewRecentGeometry(size: proxy.size, layer: self.layer, mode: self.mode)
             ZStack(alignment: .topLeading) {
-                UsageOverviewRecentMark(layer: self.layer, geometry: geometry)
-                if self.shown, self.layer.points.count >= 2 {
+                UsageOverviewRecentMark(layer: self.layer, mode: self.mode, geometry: geometry)
+                if self.shown, geometry.count >= 2 {
                     UsageChartAnchor(
                         chartID: UsageOverviewRecent.chartID,
                         handlers: .hoverOnly(
@@ -945,23 +1076,25 @@ private struct UsageOverviewRecentPointerOverlay: View {
     }
 }
 
-/// A hairline at the pointed-at time with a dot on "you" and on the total. Only the visible layer mounts the
-/// leaf that follows the pointer; a hidden layer draws nothing and observes nothing.
+/// A hairline at the pointed-at time with dots on the visible curves. Only the visible layer follows the pointer.
 private struct UsageOverviewRecentMark: View {
     let layer: UsageOverviewRecent.Layer
+    let mode: UsageOverviewRecentMode
     let geometry: UsageOverviewRecentGeometry
     @Environment(\.usageChartLayerShown) private var shown
     @Environment(\.usagePreviewHoveredRecent) private var previewIndex
 
     var body: some View {
         if self.shown {
-            UsageOverviewRecentLiveMark(layer: self.layer, geometry: self.geometry, previewIndex: self.previewIndex)
+            UsageOverviewRecentLiveMark(
+                layer: self.layer, mode: self.mode, geometry: self.geometry, previewIndex: self.previewIndex)
         }
     }
 }
 
 private struct UsageOverviewRecentLiveMark: View {
     let layer: UsageOverviewRecent.Layer
+    let mode: UsageOverviewRecentMode
     let geometry: UsageOverviewRecentGeometry
     let previewIndex: Int?
     @ObservedObject private var focus = UsageDayFocus.shared
@@ -969,15 +1102,20 @@ private struct UsageOverviewRecentLiveMark: View {
     var body: some View {
         let index = UsageOverviewRecent.hoveredIndex(focus: self.focus, shown: true) ?? self.previewIndex
         let geometry = self.geometry
-        let point = index.flatMap { self.layer.point(at: $0) }
-        let spot = index.map { min(max(0, $0), max(0, self.layer.points.count - 1)) }
         Canvas { context, _ in
-            guard let point, let spot else { return }
+            guard let index, geometry.count > 0 else { return }
+            let spot = min(max(0, index), geometry.count - 1)
             let x = geometry.x(spot)
             let plot = geometry.plot
             context.fill(
                 Path(CGRect(x: x - 0.5, y: plot.minY, width: 1, height: plot.height)),
                 with: .color(Color.primary.opacity(0.35)))
+            if self.mode == .providers {
+                UsageOverviewRecentChart.drawProviderMarkers(
+                    in: context, lines: self.layer.providerLines, geometry: geometry, index: spot, radius: 3)
+                return
+            }
+            guard let point = self.layer.point(at: spot) else { return }
             for (value, color) in [(point.you, UsagePalette.you), (point.total, Color.primary)] {
                 let center = CGPoint(x: x, y: geometry.y(value))
                 context.fill(
@@ -1019,7 +1157,14 @@ public struct UsageOverviewRecentPanelView: View {
         let range = self.recent.timeline?.range(span.rawValue)
         VStack(alignment: .leading, spacing: 10) {
             if let range {
-                self.content(range, span: span)
+                if self.selection.recentMode == .providers,
+                   let layer = self.recent.layer(span, self.selection.recentUnit)
+                {
+                    UsageOverviewRecentProviderDetail(
+                        recent: self.recent, range: range, layer: layer, index: self.index(in: range))
+                } else {
+                    self.content(range, span: span)
+                }
             } else {
                 UsagePanelTitle(title: "All accounts", subtitle: "No data for the last \(span.long) yet.")
             }

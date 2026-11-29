@@ -600,6 +600,7 @@ struct LemelsonOverviewLimitsTests {
         #expect(accounts.map(\.providerKind) == [.claude, .claude, .codex, .codex, .antigravity])
         #expect(Set(accounts.map(\.heightCacheScope)).count == 1)
         #expect(Set(accounts.map(\.heightFingerprint)).count == accounts.count)
+        #expect(accounts.map(\.startsProviderGroup) == [false, false, true, false, true])
         for row in accounts {
             let detail = try #require(row.detail)
             _ = detail()

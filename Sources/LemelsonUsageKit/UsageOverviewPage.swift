@@ -61,6 +61,7 @@ public struct UsageOverviewPage {
         public let separatorAfter: Bool
         /// The subscription of a provider row; nil for the others.
         public let providerKind: UsageOverviewProviderKind?
+        let startsProviderGroup: Bool
         public let heightCacheScope: String
         /// Changes when the row's height may change: the summary was rewritten, or ten minutes passed.
         public let heightFingerprint: String
@@ -135,6 +136,7 @@ public struct UsageOverviewPage {
                 hasControls: hasControls,
                 separatorAfter: separatorAfter,
                 providerKind: providerKind,
+                startsProviderGroup: false,
                 heightCacheScope: scope + name,
                 heightFingerprint: fingerprint + extra))
         }
@@ -161,15 +163,18 @@ public struct UsageOverviewPage {
             add(.limitsHeader, "limits-head", UsageOverviewLimitsHeader(width: width))
             for (index, entry) in accounts.enumerated() {
                 let hasDetail = entry.window?.pct != nil
+                let startsGroup = index > 0 && accounts[index - 1].provider != entry.provider
+                let endsGroup = index < accounts.count - 1 && accounts[index + 1].provider != entry.provider
                 rows.append(Row(
                     id: prefix + "limits-acct-\(entry.id)",
                     part: .account(entry.provider),
-                    view: AnyView(UsageOverviewAccountLimitRow(entry: entry, now: now, width: width)),
+                    view: AnyView(UsageOverviewAccountLimitRow(
+                        entry: entry, now: now, width: width, startsProviderGroup: startsGroup)),
                     detail: hasDetail ? Self.limitDetail(entry, state: state, clock: clock, width: detailWidth) : nil,
                     hasControls: false,
-                    separatorAfter: index == accounts.count - 1,
+                    separatorAfter: index == accounts.count - 1 || endsGroup,
                     providerKind: entry.provider,
-                    // One scope for every account row: they all have one fixed height.
+                    startsProviderGroup: startsGroup,
                     heightCacheScope: "lemelson-overview-limits-acct",
                     heightFingerprint: fingerprint + entry.fingerprint))
             }
@@ -226,6 +231,7 @@ public struct UsageOverviewPage {
                 hasControls: false,
                 separatorAfter: false,
                 providerKind: nil,
+                startsProviderGroup: false,
                 heightCacheScope: scope + "cache",
                 heightFingerprint: fingerprint)
         }

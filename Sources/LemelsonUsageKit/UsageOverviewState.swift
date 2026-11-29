@@ -70,29 +70,39 @@ public final class UsageOverviewSelection: ObservableObject {
     public static let breakdownKey = "lemelsonOverviewBreakdown"
     public static let recentSpanKey = "lemelsonOverviewRecentSpan"
     public static let recentUnitKey = "lemelsonOverviewRecentUnit"
+    public static let recentModeKey = "lemelsonOverviewRecentMode"
+    private let defaults: UserDefaults
 
     @Published public var breakdown: UsageOverviewBreakdown {
         didSet {
-            UserDefaults.standard.set(self.breakdown.rawValue, forKey: Self.breakdownKey)
+            self.defaults.set(self.breakdown.rawValue, forKey: Self.breakdownKey)
         }
     }
 
     /// Limits mode: how far back the cumulative chart goes.
     @Published public var recentSpan: UsageOverviewRecentSpan {
         didSet {
-            UserDefaults.standard.set(self.recentSpan.rawValue, forKey: Self.recentSpanKey)
+            self.defaults.set(self.recentSpan.rawValue, forKey: Self.recentSpanKey)
         }
     }
 
     /// Limits mode: API dollars or weekly quotas.
     @Published public var recentUnit: UsageOverviewRecentUnit {
         didSet {
-            UserDefaults.standard.set(self.recentUnit.rawValue, forKey: Self.recentUnitKey)
+            self.defaults.set(self.recentUnit.rawValue, forKey: Self.recentUnitKey)
         }
     }
 
-    private init() {
-        let defaults = UserDefaults.standard
+    @Published public var recentMode: UsageOverviewRecentMode {
+        didSet {
+            self.defaults.set(self.recentMode.rawValue, forKey: Self.recentModeKey)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.recentMode = defaults.string(forKey: Self.recentModeKey)
+            .flatMap(UsageOverviewRecentMode.init(rawValue:)) ?? .split
         self.breakdown = defaults.string(forKey: Self.breakdownKey)
             .flatMap(UsageOverviewBreakdown.init(rawValue:)) ?? .providers
         self.recentSpan = defaults.string(forKey: Self.recentSpanKey)

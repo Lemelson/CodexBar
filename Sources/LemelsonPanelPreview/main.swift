@@ -16,7 +16,8 @@ import SwiftUI
 //       [--value-period month|week] [--broken-account 1] [--cache-error]
 //       [--custom-range 2026-11-03..2026-11-14] [--drag-range 2026-11-05..2026-11-12]
 //       [--overview-breakdown providers|models] [--overview-mode limits|spend|off]
-//       [--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas] [--hover-recent 40]
+//       [--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas]
+//       [--recent-view split|providers] [--hover-recent 40]
 //       [--overview-fixture made|partial|none|error]
 //
 // --highlighted draws the limit rows as they look under the cursor (light ink on the selection color).
@@ -71,6 +72,7 @@ import SwiftUI
 // usd, so renders do not depend on an earlier run); --hover-recent draws the chart as if that grid point were
 // pointed at (0 is the start of the range). --only overview-limits-details draws the chart's hover panel (for
 // --hover-recent, else the end of the range) and the weekly detail panel of every account.
+// --only overview-hover keeps the cumulative chart and its hover panel side by side.
 // --overview-fixture replaces the summary's `overviewTimeline` (OverviewFixture: made, partial, none, error).
 // Spend: overview-details draws the three provider panels and the page's day panel side by side;
 // --overview-breakdown picks the Providers / Models split (default providers).
@@ -234,8 +236,16 @@ struct PreviewRoot: View {
                 self.providerCache(.codex, self.codex)
             }
             if let state = self.state {
-                if self.only == "overview" {
+                if self.only == "overview" || self.only == "overview-hover" {
                     self.card(width: self.menuWidth) { self.overviewPage(state) }
+                }
+                if self.only == "overview-hover", self.overviewMode == .limits {
+                    let recent = UsageOverviewRecent(
+                        state: state, accounts: UsageOverviewLimitAccount.all(in: state, now: self.now))
+                    self.card(width: self.panelWidth) {
+                        UsageOverviewRecentPanelView(
+                            recent: recent, width: self.panelWidth, previewIndex: self.hoverRecent)
+                    }
                 }
                 if self.only == "overview-details" {
                     self.overviewDetails(state)
@@ -667,7 +677,8 @@ guard arguments.count >= 2 else {
         + "[--hover-month n] [--drift-fixture months] [--unit opus|mix|fable] [--value-period month|week] "
         + "[--broken-account n] [--cache-error] [--custom-range a..b] [--drag-range a..b] "
         + "[--overview-breakdown providers|models] [--overview-mode limits|spend|off] "
-        + "[--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas] [--hover-recent n] "
+        + "[--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas] "
+        + "[--recent-view split|providers] [--hover-recent n] "
         + "[--overview-fixture made|partial|none|error]\n"
     FileHandle.standardError.write(Data(usage.utf8))
     exit(2)
@@ -800,6 +811,8 @@ UsageOverviewSelection.shared.recentSpan = argument(after: "--recent-span")
     .flatMap(UsageOverviewRecentSpan.init(rawValue:)) ?? .h24
 UsageOverviewSelection.shared.recentUnit = argument(after: "--recent-unit")
     .flatMap(UsageOverviewRecentUnit.init(rawValue:)) ?? .usd
+UsageOverviewSelection.shared.recentMode = argument(after: "--recent-view")
+    .flatMap(UsageOverviewRecentMode.init(rawValue:)) ?? .split
 /// "off" is the page from before the modes; anything else but "spend" is Limits.
 let overviewMode: UsageOverviewMode? = switch argument(after: "--overview-mode") {
 case "off": nil
