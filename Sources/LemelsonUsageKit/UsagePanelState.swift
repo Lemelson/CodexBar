@@ -1,6 +1,6 @@
 import Foundation
 
-/// Summary of usage across Claude accounts, written every five minutes into `state.json`
+/// Summary of usage across Claude accounts, written every two minutes into `state.json`
 /// by the Claude Switcher collector (`usage/tick.py`).
 ///
 /// This only reads ready-made numbers: all calculations (my share, rates, subscription cost)
@@ -16,6 +16,12 @@ public struct UsagePanelState: Decodable, Sendable, Equatable {
     public var dashboardPath: String?
     /// What runs the limits refresh when the menu opens.
     public var collector: Collector?
+    /// Each provider's live quota writes completed before this time were included in this summary.
+    public var quotaImportedThrough: [String: Double] {
+        self.quotaImportedThroughField?.value ?? [:]
+    }
+
+    private var quotaImportedThroughField: Lenient<[String: Double]>?
     public var vpnUp: Bool?
     public var vpnState: String?
     public var accounts: [Account]
@@ -57,6 +63,7 @@ public struct UsagePanelState: Decodable, Sendable, Equatable {
         case cacheErrorField = "cacheError"
         case spend24hField = "spend24h"
         case overviewTimelineField = "overviewTimeline"
+        case quotaImportedThroughField = "quotaImportedThrough"
         case kFable = "k_fable"
         case kSource = "k_source"
         case kPairs = "k_pairs"
@@ -523,7 +530,7 @@ extension UsagePanelState {
         Date(timeIntervalSince1970: self.generatedAt)
     }
 
-    /// The collector runs every five minutes; if the summary is older, it did not run.
+    /// Allow several collector intervals before flagging the summary as stale.
     public func isStale(now: Date) -> Bool {
         now.timeIntervalSince(self.generatedDate) > 20 * 60
     }

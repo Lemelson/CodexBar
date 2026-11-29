@@ -881,7 +881,7 @@ extension StatusItemController {
         guard !self.openMenus.isEmpty else { return }
         // A new line only reaches the page through the collector; while the menu is open it runs now.
         if written {
-            self.lemelsonStartRefreshIfDue(force: true)
+            self.lemelsonQuotaWasWritten(page.provider, file: page.writer.url)
         }
         // One rebuild for the whole change (the fetch's end, the new numbers, the collector's start).
         if (written || rebuild), !page.usesStockTab, page.isShown(onPage: self.lemelsonCurrentPageKey()) {

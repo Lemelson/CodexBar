@@ -16,7 +16,7 @@ import SwiftUI
 //       [--value-period month|week] [--broken-account 1] [--cache-error]
 //       [--custom-range 2026-11-03..2026-11-14] [--drag-range 2026-11-05..2026-11-12]
 //       [--overview-breakdown providers|models] [--overview-mode limits|spend|off]
-//       [--recent-span 24h|72h|7d] [--recent-unit usd|quotas] [--hover-recent 40]
+//       [--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas] [--hover-recent 40]
 //       [--overview-fixture made|partial|none|error]
 //
 // --highlighted draws the limit rows as they look under the cursor (light ink on the selection color).
@@ -67,7 +67,7 @@ import SwiftUI
 // stand-ins for the menu's own rows. --overview-mode picks the mode: limits (default: the cumulative chart
 // of the last hours and every account's weekly limit), spend, or off (the Spend-only page without the mode
 // row, as after `defaults write com.steipete.codexbar lemelsonOverviewLimits off`).
-// Limits: --recent-span 24h|72h|7d and --recent-unit usd|quotas pick the chart's switches (default 24h and
+// Limits: --recent-span 24h|72h|7d|14d|30d and --recent-unit usd|quotas pick the chart's switches (default 24h and
 // usd, so renders do not depend on an earlier run); --hover-recent draws the chart as if that grid point were
 // pointed at (0 is the start of the range). --only overview-limits-details draws the chart's hover panel (for
 // --hover-recent, else the end of the range) and the weekly detail panel of every account.
@@ -667,7 +667,7 @@ guard arguments.count >= 2 else {
         + "[--hover-month n] [--drift-fixture months] [--unit opus|mix|fable] [--value-period month|week] "
         + "[--broken-account n] [--cache-error] [--custom-range a..b] [--drag-range a..b] "
         + "[--overview-breakdown providers|models] [--overview-mode limits|spend|off] "
-        + "[--recent-span 24h|72h|7d] [--recent-unit usd|quotas] [--hover-recent n] "
+        + "[--recent-span 24h|72h|7d|14d|30d] [--recent-unit usd|quotas] [--hover-recent n] "
         + "[--overview-fixture made|partial|none|error]\n"
     FileHandle.standardError.write(Data(usage.utf8))
     exit(2)

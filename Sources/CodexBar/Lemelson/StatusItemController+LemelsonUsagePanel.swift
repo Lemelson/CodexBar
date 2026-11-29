@@ -193,16 +193,21 @@ final class LemelsonPanelSession {
     var pendingBuyCredits = false
     /// Width of the menu's last build, for rendering pages ahead before they were ever shown.
     var menuWidth: CGFloat = 0
-    var isRefreshing = false
+    var collectorRunning = false
+    var switchCollectorRunning = false
+    var isRefreshing: Bool { self.collectorRunning || self.switchCollectorRunning }
     var lastRefreshStarted: Date?
     /// Version of the summary the menu was built from: a newer file rebuilds the menu on open.
     var renderedStateDate: Date?
     var openSubpanels = 0
     var rebuildPending = false
     var storeRefreshPending = false
-    /// A collector pass was asked for while one was running: run once more when it ends (fresh Antigravity or Codex
-    /// readings arrived after the running pass had read the live file).
-    var refreshAgain = false
+    var pendingQuotas = LemelsonPendingQuotaWrites()
+    var pendingSwitchRefresh = false
+    /// A menu-open `--refresh` hit lock contention (`busy`): retry once the running pass publishes `state.json`.
+    var refreshAfterBusy = false
+    /// Set when the directory watcher sees a new `state.json` while a collector pass is still exiting.
+    var stateChangedDuringRefresh = false
     /// Whether the stock CodexBar rows (Cost, Usage history, Plan Usage) stay under the panel.
     var stockExtrasVisible = true
     /// With the stock rows off: the OpenAI web chart rows a page still keeps under it (the Codex page keeps
@@ -236,30 +241,66 @@ final class LemelsonPanelSession {
     private init() {}
 }
 
+struct LemelsonPendingQuotaWrites {
+    private var writtenAt: [UsageProvider: Double] = [:]
+
+    var isEmpty: Bool { self.writtenAt.isEmpty }
+
+    mutating func record(_ provider: UsageProvider, at date: Date) {
+        let stamp = date.timeIntervalSince1970
+        self.writtenAt[provider] = max(self.writtenAt[provider] ?? stamp, stamp)
+    }
+
+    mutating func acknowledge(_ published: [String: Double]) {
+        self.writtenAt = self.writtenAt.filter { provider, stamp in
+            (published[provider.rawValue] ?? -.infinity) < stamp
+        }
+    }
+
+    mutating func deferAttemptedWrites(before started: Date) {
+        // Failed imports are retried by the LaunchAgent. Only writes made during this pass can cause
+        // another immediate pass, even if no acknowledgement was available.
+        self.writtenAt = self.writtenAt.filter { $0.value > started.timeIntervalSince1970 }
+    }
+}
+
 /// Runs the usage collector: it queries the limits (following the VPN rule) and rewrites the summary.
-private enum LemelsonCollectorRunner {
+enum LemelsonCollectorRunner {
+    enum Outcome: Equatable, Sendable {
+        case completed
+        case busy
+        case failed
+    }
+
     /// `Process` is not `Sendable`; it is only started here and terminated from the timeout below.
     private final class Box: @unchecked Sendable {
         let process = Process()
     }
 
-    /// Returns when the collector exits, or after 45 seconds at most. No thread waits in the meantime.
-    static func run(python: String, tick: String, switchRefresh: Bool = false) async {
+    /// Terminates an overdue collector. No thread waits for the process in the meantime.
+    static func run(python: String, tick: String, switchRefresh: Bool = false) async -> Outcome {
         let box = Box()
         box.process.executableURL = URL(fileURLWithPath: python)
         box.process.arguments = [tick, switchRefresh ? "--switch" : "--refresh"]
         box.process.standardOutput = FileHandle.nullDevice
         box.process.standardError = FileHandle.nullDevice
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            box.process.terminationHandler = { _ in continuation.resume() }
+        return await withCheckedContinuation { continuation in
+            box.process.terminationHandler = { process in
+                let outcome: Outcome = switch (process.terminationReason, process.terminationStatus) {
+                case (.exit, 0): .completed
+                case (.exit, 75): .busy
+                default: .failed
+                }
+                continuation.resume(returning: outcome)
+            }
             do {
                 try box.process.run()
             } catch {
                 box.process.terminationHandler = nil
-                continuation.resume()
+                continuation.resume(returning: .failed)
                 return
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 45) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (switchRefresh ? 65 : 45)) {
                 if box.process.isRunning {
                     box.process.terminate()
                 }
@@ -981,6 +1022,7 @@ extension StatusItemController {
         self.lemelsonCancelOverviewWarmup()
         session.openSubpanels = 0
         session.rebuildPending = false
+        session.refreshAfterBusy = false
         // The menu bar's 24-hour figure waits for the menu to close: no status item redraw while it tracks.
         self.lemelsonMenuBarSpendDidChange()
         guard session.storeRefreshPending else { return }
@@ -988,14 +1030,13 @@ extension StatusItemController {
         self.lemelsonRefreshStore()
     }
 
-    /// Starts the collector unless it ran in the last 20 seconds. The collector itself queries an account
-    /// at most once every 45 seconds and follows the VPN rule. `force` (fresh Antigravity or Codex readings) skips
-    /// the 20 seconds and, while a pass is running, asks for one more after it.
+    /// Starts the collector unless it ran in the last 20 seconds. Fresh live readings and account switches
+    /// can bypass this throttle. The collector still enforces its per-account polling and VPN rules.
     @discardableResult
     func lemelsonStartRefreshIfDue(force: Bool = false, switchRefresh: Bool = false) -> Bool {
         let session = LemelsonPanelSession.shared
         guard !session.isRefreshing else {
-            if force { session.refreshAgain = true }
+            if switchRefresh { session.pendingSwitchRefresh = true }
             return false
         }
         if !force, let last = session.lastRefreshStarted, Date().timeIntervalSince(last) < 20 {
@@ -1006,15 +1047,32 @@ extension StatusItemController {
               FileManager.default.fileExists(atPath: collector.tick),
               FileManager.default.isExecutableFile(atPath: collector.python)
         else { return false }
-        session.isRefreshing = true
-        session.lastRefreshStarted = Date()
+        session.collectorRunning = true
+        session.refreshAfterBusy = false
+        session.stateChangedDuringRefresh = false
+        let started = Date()
+        session.lastRefreshStarted = started
         let python = collector.python
         let tick = collector.tick
         Task.detached(priority: .userInitiated) { [weak self] in
-            await LemelsonCollectorRunner.run(python: python, tick: tick, switchRefresh: switchRefresh)
-            await self?.lemelsonRefreshDidFinish()
+            let outcome = await LemelsonCollectorRunner.run(python: python, tick: tick, switchRefresh: switchRefresh)
+            await self?.lemelsonRefreshDidFinish(outcome, started: started)
         }
         return true
+    }
+
+    func lemelsonQuotaWasWritten(_ provider: UsageProvider, file: URL) {
+        LemelsonPanelSession.shared.pendingQuotas.record(provider, at: UsagePanelStore.modificationDate(of: file) ?? Date())
+        self.lemelsonRefreshPendingQuotas()
+    }
+
+    private func lemelsonRefreshPendingQuotas() {
+        let session = LemelsonPanelSession.shared
+        guard !session.isRefreshing, !session.pendingQuotas.isEmpty, !self.openMenus.isEmpty else { return }
+        session.pendingQuotas.acknowledge(UsagePanelStore.load()?.quotaImportedThrough ?? [:])
+        if !session.pendingQuotas.isEmpty {
+            self.lemelsonStartRefreshIfDue(force: true)
+        }
     }
 
     // MARK: - Immediate refresh on Claude Switcher account switch
@@ -1101,7 +1159,9 @@ extension StatusItemController {
             queue: .main)
         source.setEventHandler { [weak self] in
             Task { @MainActor [weak self] in
-                self?.lemelsonStateFileDidChange()
+                if self?.lemelsonStateFileDidChange() == true {
+                    self?.lemelsonRetryAfterBusyOrPendingQuotas()
+                }
             }
         }
         source.setCancelHandler {
@@ -1111,21 +1171,27 @@ extension StatusItemController {
         session.stateWatcher = source
     }
 
-    private func lemelsonStateFileDidChange() {
+    @discardableResult
+    private func lemelsonStateFileDidChange() -> Bool {
         let session = LemelsonPanelSession.shared
         guard let modDate = UsagePanelStore.modificationDate(),
               modDate != session.lastObservedStateDate
-        else { return }
+        else { return false }
         session.lastObservedStateDate = modDate
+        if session.isRefreshing {
+            session.stateChangedDuringRefresh = true
+        }
         self.invalidateMenus()
         if !self.openMenus.isEmpty {
+            session.storeRefreshPending = true
             self.lemelsonRebuildOpenMenus()
         } else {
             // A collector tick or an account switch: the menu bar's 24-hour figure follows at once
             // (while the menu is open it follows when the menu closes).
             self.lemelsonMenuBarSpendDidChange()
+            self.lemelsonRefreshStore()
         }
-        self.lemelsonRefreshStore()
+        return true
     }
 
     private func lemelsonHandleAccountDidSwitch(
@@ -1146,7 +1212,8 @@ extension StatusItemController {
         session.renderedStateDate = nil
         session.warmRows.removeAll()
         if collectorStarted {
-            session.isRefreshing = true
+            session.switchCollectorRunning = true
+            session.pendingSwitchRefresh = false
             session.lastRefreshStarted = Date()
         } else {
             self.lemelsonStartRefreshIfDue(force: true, switchRefresh: true)
@@ -1172,32 +1239,50 @@ extension StatusItemController {
             self.lemelsonDropCachedContent(of: .codex)
         }
         session.activeSwitchToken = nil
-        session.isRefreshing = false
-        session.lastObservedStateDate = UsagePanelStore.modificationDate()
-        self.invalidateMenus()
-        if !self.openMenus.isEmpty {
-            self.lemelsonRebuildOpenMenus()
-        } else {
-            self.lemelsonMenuBarSpendDidChange()
-        }
-        self.lemelsonRefreshStore()
+        session.switchCollectorRunning = false
+        self.lemelsonReconcileCollectorCompletion(tryPendingQuotas: true)
     }
 
-    private func lemelsonRefreshDidFinish() {
+    private func lemelsonRefreshDidFinish(_ outcome: LemelsonCollectorRunner.Outcome, started: Date) {
         let session = LemelsonPanelSession.shared
-        session.isRefreshing = false
-        if session.refreshAgain {
-            session.refreshAgain = false
-            self.lemelsonStartRefreshIfDue(force: true)
+        session.collectorRunning = false
+        if outcome == .completed {
+            session.pendingQuotas.deferAttemptedWrites(before: started)
+            session.refreshAfterBusy = false
+        } else if outcome == .busy, !self.openMenus.isEmpty {
+            session.refreshAfterBusy = true
         }
-        if self.openMenus.isEmpty {
-            self.invalidateMenus()
-            self.lemelsonMenuBarSpendDidChange()
-            self.lemelsonRefreshStore()
-        } else {
-            // The menu bar icon updates after the menu closes: otherwise CodexBar's data refresh would
-            // rebuild the open menu once more and close the panel under the pointer.
-            session.storeRefreshPending = true
+        if outcome != .completed {
+            Self.lemelsonLog.notice("usage collector: \(String(describing: outcome), privacy: .public)")
+        }
+        self.lemelsonReconcileCollectorCompletion(tryPendingQuotas: outcome == .completed)
+    }
+
+    private func lemelsonRetryAfterBusyOrPendingQuotas() {
+        let session = LemelsonPanelSession.shared
+        guard !session.isRefreshing, !self.openMenus.isEmpty else { return }
+        if session.refreshAfterBusy {
+            session.refreshAfterBusy = false
+            _ = self.lemelsonStartRefreshIfDue(force: true)
+            return
+        }
+        self.lemelsonRefreshPendingQuotas()
+    }
+
+    private func lemelsonReconcileCollectorCompletion(tryPendingQuotas: Bool) {
+        let session = LemelsonPanelSession.shared
+        let changed = self.lemelsonStateFileDidChange() || session.stateChangedDuringRefresh
+        session.stateChangedDuringRefresh = false
+        if !session.isRefreshing, session.pendingSwitchRefresh {
+            session.pendingSwitchRefresh = false
+            self.lemelsonStartRefreshIfDue(force: true, switchRefresh: true)
+        } else if changed {
+            self.lemelsonRetryAfterBusyOrPendingQuotas()
+        } else if tryPendingQuotas {
+            self.lemelsonRefreshPendingQuotas()
+        }
+        if !changed, !self.openMenus.isEmpty {
+            // The watcher may already have applied the summary. The footer still needs the new refresh status.
             self.lemelsonRebuildOpenMenus()
         }
     }

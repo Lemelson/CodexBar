@@ -5,12 +5,12 @@ import SwiftUI
 // start of the range (`state.overviewTimeline`, `usage/timeline.py`).
 //
 //   UsageOverviewRecent           the model, computed once per summary: one `Layer` per span and unit
-//   UsageOverviewRecentView       title and [24h | 72h | 7d], "Cumulative in" [API $ | Quotas], and the layers
+//   UsageOverviewRecentView       title, time and unit controls, and the chart layers
 //   UsageOverviewRecentLayerView  three tiles, the hint line and the chart of one span in one unit
 //   UsageOverviewRecentChart      the areas, lines and axes: a Canvas that depends on its layer only
 //   UsageOverviewRecentPanelView  the hover panel: every account at the pointed-at time
 //
-// As on Spend, a switch never rebuilds a chart: all six layers are laid out once, only small leaves observe
+// As on Spend, a switch never rebuilds a chart: the layers are laid out once, only small leaves observe
 // the selections and the pointer, and a switch flips opacities. The chart is only pointed at: there is no
 // drag and no zoom (`UsageChartPointer.Handlers.hoverOnly`).
 
@@ -57,6 +57,8 @@ public enum UsageOverviewRecentSpan: String, CaseIterable, Identifiable, Sendabl
     case h24 = "24h"
     case h72 = "72h"
     case d7 = "7d"
+    case fourteenDays = "14d"
+    case thirtyDays = "30d"
 
     public var id: String {
         self.rawValue
@@ -72,6 +74,17 @@ public enum UsageOverviewRecentSpan: String, CaseIterable, Identifiable, Sendabl
         case .h24: "24 hours"
         case .h72: "72 hours"
         case .d7: "7 days"
+        case .fourteenDays: "14 days"
+        case .thirtyDays: "30 days"
+        }
+    }
+
+    fileprivate func timeLabel(_ timestamp: Double) -> String {
+        switch self {
+        case .fourteenDays, .thirtyDays:
+            UsageFormat.format(Date(timeIntervalSince1970: timestamp), "MMM d, HH:mm")
+        case .h24, .h72, .d7:
+            UsageFormat.weekdayTime(timestamp)
         }
     }
 }
@@ -179,7 +192,7 @@ public struct UsageOverviewRecent: Sendable, Equatable {
         public func hint(at index: Int) -> String? {
             guard let point = self.point(at: index) else { return nil }
             let unit = self.unit
-            var parts = [UsageFormat.weekdayTime(point.time)]
+            var parts = [self.span.timeLabel(point.time)]
             switch unit {
             case .usd:
                 parts.append("You \(UsageFormat.usd(point.you))")
@@ -497,7 +510,7 @@ extension UsageOverviewRecent {
         }
     }
 
-    /// 24 hours: every six hours of the local clock. 72 hours and 7 days: every local midnight, by weekday.
+    /// Short spans use the local clock or weekday; longer spans show spaced calendar dates.
     private static func ticks(span: UsageOverviewRecentSpan, from: Double, to: Double) -> [Tick] {
         guard to > from else { return [] }
         let calendar = Calendar.current
@@ -523,6 +536,18 @@ extension UsageOverviewRecent {
                 guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { break }
                 date = next
             }
+        case .fourteenDays, .thirtyDays:
+            let days = span == .fourteenDays ? 4 : 7
+            let margin = (to - from) * 0.06
+            let latest = Date(timeIntervalSince1970: to - margin)
+            var date = calendar.startOfDay(for: latest)
+            while date.timeIntervalSince1970 >= from + margin, ticks.count < 5 {
+                let time = date.timeIntervalSince1970
+                ticks.append(Tick(time: time, label: UsageFormat.shortDay(time)))
+                guard let next = calendar.date(byAdding: .day, value: -days, to: date) else { break }
+                date = next
+            }
+            ticks.reverse()
         }
         return ticks
     }
@@ -547,22 +572,13 @@ public struct UsageOverviewRecentView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center) {
-                Text(Self.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 6)
-                if self.recent.isAvailable {
-                    UsageOverviewRecentSpanControl()
-                }
-            }
-            .frame(height: 22)
+            Text(Self.title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+                .frame(height: 22)
             if self.recent.isAvailable {
                 HStack(alignment: .center) {
-                    Text("Cumulative in")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    UsageOverviewRecentSpanControl()
                     Spacer(minLength: 6)
                     UsageOverviewRecentUnitControl()
                 }
@@ -582,13 +598,13 @@ public struct UsageOverviewRecentView: View {
     }
 }
 
-/// [24h | 72h | 7d]: a leaf of its own, so a switch re-renders nothing else.
+/// The range control is a leaf of its own, so a switch re-renders nothing else.
 private struct UsageOverviewRecentSpanControl: View {
     @ObservedObject private var selection = UsageOverviewSelection.shared
 
     var body: some View {
         UsageSegmentedControl(
-            options: Array(UsageOverviewRecentSpan.allCases),
+            options: UsageOverviewRecentSpan.allCases,
             title: \.title,
             selection: self.$selection.recentSpan)
             .fixedSize()
@@ -608,7 +624,7 @@ private struct UsageOverviewRecentUnitControl: View {
     }
 }
 
-/// All six layers laid out, one visible. Only this leaf observes the span and the unit.
+/// All layers laid out, one visible. Only this leaf observes the span and the unit.
 private struct UsageOverviewRecentStack: View {
     let recent: UsageOverviewRecent
     @ObservedObject private var selection = UsageOverviewSelection.shared
@@ -704,7 +720,7 @@ private struct UsageOverviewRecentTile: View {
 }
 
 /// "Point at the chart for any time.", or the pointed-at time with its values. Only the visible layer's hint
-/// follows the pointer (`UsageOverviewRecentLiveHint`): the five hidden layers keep the resting line and
+/// follows the pointer (`UsageOverviewRecentLiveHint`): the hidden layers keep the resting line and
 /// observe nothing.
 private struct UsageOverviewRecentHint: View {
     let layer: UsageOverviewRecent.Layer
@@ -1032,8 +1048,8 @@ public struct UsageOverviewRecentPanelView: View {
         // One scale for every account's bar: the largest use at the end of the range.
         let scale = max(1, range.accounts.values.compactMap { $0.sample(at: range.count - 1)?.total }.max() ?? 1)
         UsagePanelTitle(
-            title: "All accounts · \(UsageFormat.weekdayTime(range.time(at: index)))",
-            subtitle: "Used since \(UsageFormat.weekdayTime(range.from)), the last \(span.long).")
+            title: "All accounts · \(span.timeLabel(range.time(at: index)))",
+            subtitle: "Used since \(span.timeLabel(range.from)), the last \(span.long).")
         VStack(alignment: .leading, spacing: 2) {
             Text("You \(UsageFormat.usd(combined.usdYou(at: index) ?? 0)) · "
                 + "Others ≈\(UsageFormat.usd(combined.usdOthers(at: index) ?? 0))")

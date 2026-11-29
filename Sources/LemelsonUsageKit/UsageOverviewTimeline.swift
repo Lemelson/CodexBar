@@ -2,7 +2,7 @@ import Foundation
 
 extension UsagePanelState {
     /// Top-level `overviewTimeline` of `state.json` (`usage/timeline.py`): what every account used over the last
-    /// 24 hours, 72 hours and 7 days, told apart into this Mac, others and what cannot be told yet.
+    /// 24 hours to 30 days, split into this Mac, others and usage that could not be attributed.
     ///
     /// Every series is cumulative from the start of its range and sits on one fixed grid: sample `i` is at
     /// `from + i * stepSec`. Per-account quota is in points of that account's weekly limit; the combined quota
@@ -14,7 +14,7 @@ extension UsagePanelState {
         public var quotaWindow: String?
         public var providers: [String: ProviderStamp]
         public var accounts: [Entry]
-        /// By range name: "24h", "72h", "7d".
+        /// By range name: "24h", "72h", "7d", "14d", "30d".
         public var ranges: [String: Range]
 
         enum CodingKeys: String, CodingKey {

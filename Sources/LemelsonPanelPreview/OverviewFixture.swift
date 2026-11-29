@@ -4,7 +4,7 @@ import LemelsonUsageKit
 /// `overviewTimeline` for the preview (`usage/timeline.py` writes the real one): a copy of the summary with
 /// the block replaced, so the picture goes through the same decoding as the menu.
 ///
-///   made     a made-up timeline for every account of the summary: all three ranges, one Codex account
+///   made     a made-up timeline for every account of the summary: all five ranges, one Codex account
 ///            without a rate
 ///   partial  "made" with what the collector writes on a bad day: a provider rebuilt only in part, grid
 ///            points it could not fill, a share that is not split, a change left out at the start
@@ -91,8 +91,12 @@ enum OverviewFixture {
         let asOf = ((summary["generatedAt"] as? Double) ?? now.timeIntervalSince1970).rounded(.down)
         let accounts = self.accounts(of: summary)
         var ranges: [String: Any] = [:]
-        for (name, hours, step) in [("24h", 24.0, 900.0), ("72h", 72.0, 1800.0), ("7d", 168.0, 3600.0)] {
-            ranges[name] = self.range(accounts, from: asOf - hours * 3600, to: asOf, step: step, partial: partial)
+        let grids: [(UsageOverviewRecentSpan, Double, Double)] = [
+            (.h24, 24, 900), (.h72, 72, 1800), (.d7, 168, 3600),
+            (.fourteenDays, 14 * 24, 3 * 3600), (.thirtyDays, 30 * 24, 6 * 3600),
+        ]
+        for (span, hours, step) in grids {
+            ranges[span.rawValue] = self.range(accounts, from: asOf - hours * 3600, to: asOf, step: step, partial: partial)
         }
         return [
             "version": 1,

@@ -682,7 +682,7 @@ struct LemelsonOverviewLimitsTests {
             state: state, accounts: UsageOverviewLimitAccount.all(in: state, now: Fixtures.now))
         #expect(recent.isAvailable)
         #expect(recent.layers.count == UsageOverviewRecentSpan.allCases.count * UsageOverviewRecentUnit.allCases.count)
-        #expect(Set(recent.layers.map(\.id)).count == 6)
+        #expect(Set(recent.layers.map(\.id)).count == 10)
 
         let usd = try #require(recent.layer(.h24, .usd))
         #expect(usd.points.count == 5)
@@ -716,6 +716,43 @@ struct LemelsonOverviewLimitsTests {
         #expect(UsageOverviewRecent.roundTop(569, floor: 1) == 600)
         #expect(UsageOverviewRecent.roundTop(0.61, floor: 0.1) == 0.8)
         #expect(UsageOverviewRecent.roundTop(0, floor: 0.1) == 0.1)
+    }
+
+    @Test
+    func `long charts decode both units and use spaced calendar dates`() throws {
+        var timeline = Fixtures.timeline()
+        var ranges = try #require(timeline["ranges"] as? [String: Any])
+        let end = Fixtures.now.timeIntervalSince1970
+        for (name, days, step, count) in [("14d", 14.0, 10_800.0, 113), ("30d", 30.0, 21_600.0, 121)] {
+            ranges[name] = [
+                "from": end - days * 86_400, "to": end, "stepSec": step,
+                "combined": [
+                    "usdYou": Array(repeating: 42, count: count),
+                    "quota": Array(repeating: [0.42, 0.20, 0.10, 0], count: count),
+                ],
+                "accounts": [:] as [String: Any],
+            ]
+        }
+        timeline["ranges"] = ranges
+        let recent = try UsageOverviewRecent(state: Fixtures.overviewState(timeline: timeline))
+        for (span, count, daysBetween) in [
+            (UsageOverviewRecentSpan.fourteenDays, 113, 4), (.thirtyDays, 121, 7),
+        ] {
+            let usd = try #require(recent.layer(span, .usd))
+            let quotas = try #require(recent.layer(span, .quotas))
+            #expect(usd.points.count == count)
+            #expect(quotas.points.count == count)
+            #expect(usd.points.last?.time == end)
+            #expect(quotas.points.last?.unknown == 0.10)
+            #expect((3...5).contains(usd.ticks.count))
+            #expect(usd.ticks.allSatisfy { $0.label == UsageFormat.shortDay($0.time) })
+            for (first, next) in zip(usd.ticks, usd.ticks.dropFirst()) {
+                let from = Date(timeIntervalSince1970: first.time)
+                let to = Date(timeIntervalSince1970: next.time)
+                #expect(Calendar.current.dateComponents([.day], from: from, to: to).day == daysBetween)
+            }
+            #expect(usd.hint(at: count - 1)?.hasPrefix(UsageFormat.shortDay(end)) == true)
+        }
     }
 
     @Test
@@ -754,7 +791,7 @@ struct LemelsonOverviewLimitsTests {
         defaults.set("value", forKey: UsageOverviewMode.defaultsKey)
         #expect(UsageOverviewMode.stored(in: defaults) == .limits)
         #expect(UsageOverviewMode.allCases.map(\.title) == ["Limits", "Spend"])
-        #expect(UsageOverviewRecentSpan.allCases.map(\.rawValue) == ["24h", "72h", "7d"])
+        #expect(UsageOverviewRecentSpan.allCases.map(\.rawValue) == ["24h", "72h", "7d", "14d", "30d"])
         #expect(UsageOverviewRecentUnit.allCases.map(\.title) == ["API $", "Quotas"])
     }
 
