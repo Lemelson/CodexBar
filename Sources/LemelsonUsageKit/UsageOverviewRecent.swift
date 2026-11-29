@@ -979,17 +979,22 @@ struct UsageOverviewRecentChart: View, Equatable {
         lines: [UsageOverviewRecent.ProviderLine],
         geometry: UsageOverviewRecentGeometry)
     {
-        // Dashes keep Codex visible when its values run close to Antigravity on the same scale.
-        for series in lines.reversed() {
-            var path = Path()
-            for (index, value) in series.values.enumerated() {
-                let point = CGPoint(x: geometry.x(index), y: geometry.y(value))
-                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        context.drawLayer { curves in
+            // Let the chart show through at crossings. The isolated layer keeps the grid intact.
+            var separator = curves
+            separator.blendMode = .destinationOut
+            separator.opacity = 0.7
+            let edge = StrokeStyle(lineWidth: 3.4, lineCap: .round, lineJoin: .round)
+            let stroke = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            for series in lines.reversed() {
+                var path = Path()
+                for (index, value) in series.values.enumerated() {
+                    let point = CGPoint(x: geometry.x(index), y: geometry.y(value))
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                separator.stroke(path, with: .color(.black), style: edge)
+                curves.stroke(path, with: .color(series.kind.color), style: stroke)
             }
-            context.stroke(
-                path,
-                with: .color(series.kind.color),
-                style: StrokeStyle(lineWidth: 1.8, lineJoin: .round, dash: series.kind == .codex ? [4, 2] : []))
         }
         if geometry.count > 0 {
             self.drawProviderMarkers(in: context, lines: lines, geometry: geometry, index: geometry.count - 1)
@@ -1006,15 +1011,10 @@ struct UsageOverviewRecentChart: View, Equatable {
         for series in lines.reversed() {
             guard let value = series.value(at: index) else { continue }
             let center = CGPoint(x: geometry.x(index), y: geometry.y(value))
-            let markerRadius = series.kind == .codex ? radius + 0.8 : radius
             let circle = Path(ellipseIn: CGRect(
-                x: center.x - markerRadius, y: center.y - markerRadius,
-                width: 2 * markerRadius, height: 2 * markerRadius))
-            if series.kind == .codex {
-                context.stroke(circle, with: .color(series.kind.color), lineWidth: 1.25)
-            } else {
-                context.fill(circle, with: .color(series.kind.color))
-            }
+                x: center.x - radius, y: center.y - radius,
+                width: 2 * radius, height: 2 * radius))
+            context.fill(circle, with: .color(series.kind.color))
         }
     }
 
