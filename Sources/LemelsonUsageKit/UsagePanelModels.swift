@@ -765,6 +765,10 @@ struct UsageModelRow: View {
     static let usdWidth: CGFloat = 50
     static let shareWidth: CGFloat = 30
 
+    static func share(usd: Double, total: Double) -> Double {
+        total > 0 ? usd / total * 100 : 0
+    }
+
     private var showsUnpriced: Bool {
         !self.placeholder && self.unpriced && self.use.usd < 0.005 && self.use.tokens > 0
     }
@@ -777,7 +781,7 @@ struct UsageModelRow: View {
                 .frame(width: self.nameWidth, alignment: .leading)
             UsageSplitBar(
                 parts: self.placeholder ? [] : [(self.use.usd, self.color)],
-                scale: max(0.01, self.total))
+                scale: self.total > 0 ? self.total : 1)
             Text(self.placeholder ? "—" : UsageFormat.tokens(self.use.tokens))
                 .font(.system(size: 10.5))
                 .monospacedDigit()
@@ -802,7 +806,7 @@ struct UsageModelRow: View {
             }
             Text(self.placeholder || self.showsUnpriced
                 ? "—"
-                : UsageFormat.percent(self.use.usd / max(0.01, self.total) * 100))
+                : UsageFormat.percent(Self.share(usd: self.use.usd, total: self.total)))
                 .font(.system(size: 10.5))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

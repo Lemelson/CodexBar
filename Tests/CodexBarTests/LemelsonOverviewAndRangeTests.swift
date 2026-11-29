@@ -1,8 +1,9 @@
 import AppKit
 import Foundation
+import SwiftUI
+import Testing
 @testable import CodexBar
 @testable import LemelsonUsageKit
-import Testing
 
 // lemelson: the zoom into a span of days (`UsageSpendRange`), the zoomed layers and day panels of Claude Spend and
 // the provider pages, the menu bar's 24-hour figure (`spend24h`, `lemelsonFormatMenuBarSpend`) and Overview's
@@ -557,7 +558,7 @@ struct LemelsonOverviewSpendTests {
         ]
         return try F.state([
             "accounts": [
-                F.account("a", "Alpha", days: [(1, 30, 10), (40, 200, 20)]),
+                F.account("a", "Alpha", days: [(1, 30, 10), (40, 200, 20), (60, 4, 0), (90, 6, 0)]),
                 ["uuid": "b", "name": "Beta", "short": "Beta", "error": "error: timeout"],
             ],
             "codex": codex,
@@ -607,6 +608,73 @@ struct LemelsonOverviewSpendTests {
         #expect(topLabels.contains("Fable"))
         // None of the top active rows has $0 when 4 models were active that day.
         #expect(day.section2Rows.prefix(4).allSatisfy { $0.usd > 0 })
+    }
+
+    @Test(arguments: UsageSpendPeriod.allCases)
+    func `provider rows match the legend and sum to the period total`(period: UsageSpendPeriod) throws {
+        let spend = try UsageOverviewSpend(state: Self.overviewState(), now: F.now)
+        let data = spend[period]
+        let rows = data.providerRows
+        let kinds = UsageOverviewProviderKind.allCases
+        #expect(rows.map(\.label) == kinds.map(\.title))
+        #expect(rows.map(\.color) == kinds.map(\.seriesColor))
+        let claudeUsd: Double = switch period {
+        case .d30: 40
+        case .d60: 260
+        case .d90: 264
+        case .d180: 270
+        }
+        let codexUsd: Double = period == .d30 ? 15 : 65
+        let antigravityUsd: Double = period == .d30 ? 25 : 125
+        #expect(rows.map(\.use.usd) == [claudeUsd, codexUsd, antigravityUsd])
+        #expect(rows.map(\.use.tokens) == [
+            claudeUsd * 100_000, period == .d30 ? 250_000 : 650_000, period == .d30 ? 300_000 : 1_200_000,
+        ])
+        #expect(rows.reduce(UsageModelUse()) { $0 + $1.use } == data.whole)
+        let shares = rows.map { UsageModelRow.share(usd: $0.use.usd, total: data.whole.usd) }
+        #expect(F.close(shares.reduce(0, +), 100))
+        #expect(shares[0] == claudeUsd / (claudeUsd + codexUsd + antigravityUsd) * 100)
+        #expect(UsageModelRow.share(usd: 0.001, total: 0.002) == 50)
+        #expect(UsageModelRow.share(usd: 0, total: 0) == 0)
+    }
+
+    @Test
+    func `provider zoom uses inclusive dates and omits providers with no spend`() throws {
+        let spend = try UsageOverviewSpend(state: Self.overviewState(), now: F.now)
+        let range = try #require(UsageSpendRange(startDay: F.key(40), endDay: F.key(39)))
+        let zoom = spend.period(range: range)
+        #expect(zoom.breakdownTitle(.providers) == "By provider · 2 days")
+        #expect(zoom.breakdownTitle(.models) == "By model · 2 days")
+        #expect(zoom.providerRows.map(\.use.usd) == [220, 50, 100])
+        #expect(zoom.providerRows.map(\.use.tokens) == [22_000_000, 400_000, 900_000])
+        #expect(zoom.providerRows.reduce(UsageModelUse()) { $0 + $1.use } == zoom.whole)
+        let empty = try #require(UsageSpendRange(startDay: F.key(3), endDay: F.key(2)))
+        #expect(spend.period(range: empty).providerRows.isEmpty)
+    }
+
+    @Test
+    func `switching spend breakdown preserves room for four model rows and the Other note`() throws {
+        let spend = try UsageOverviewSpend(state: Self.overviewState(), now: F.now)
+        let data = spend[.d60]
+        #expect(data.rows.count == 4)
+        #expect(data.rows.last?.label == "Other")
+        let note = try #require(data.otherNote(naming: 0))
+        #expect(data.providerRows.count == 3)
+        let selection = UsageOverviewSelection(defaults: LemelsonSplitFixtures.defaults())
+        let stack = UsageOverviewBreakdownStack(data: data, chartID: "overview-height-test", selection: selection)
+            .frame(width: 270)
+
+        selection.breakdown = .providers
+        let providers = try #require(ImageRenderer(content: stack).nsImage)
+        selection.breakdown = .models
+        let models = try #require(ImageRenderer(content: stack).nsImage)
+
+        let modelTable = UsageModelRows(title: "By model · 60D", lines: data.rows, total: data.whole.usd, notes: [note])
+            .frame(width: 270)
+        let tableHeight = try #require(ImageRenderer(content: modelTable).nsImage).size.height
+        #expect(providers.size.height == models.size.height)
+        #expect(models.size.height >= tableHeight + UsageOverviewChartLayer.plotHeight)
+        #expect(providers.tiffRepresentation != models.tiffRepresentation)
     }
 
     @Test

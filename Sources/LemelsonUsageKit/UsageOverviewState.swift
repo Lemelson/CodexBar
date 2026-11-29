@@ -46,7 +46,7 @@ public enum UsageOverviewProviderKind: String, CaseIterable, Identifiable, Senda
     }
 }
 
-/// What the bars of Overview's per-day chart are split by.
+/// What Overview's per-day chart and spend table are split by.
 public enum UsageOverviewBreakdown: String, CaseIterable, Identifiable, Sendable {
     case providers, models
 
@@ -172,13 +172,14 @@ public struct UsageOverviewSpend: Sendable, Equatable {
         let colors: [String: UsageSeriesColor]
     }
 
-    /// One period (or one zoom): the chart by provider and by model, the model rows and the total.
+    /// One period (or one zoom): both charts and their breakdown rows, plus the total.
     public struct Period: Sendable, Equatable {
         public let period: UsageSpendPeriod
         let providerChart: UsageDayChartData
         let modelChart: UsageDayChartData
         /// Three leaders and "Other" (more than four models), otherwise one row per model.
         let rows: [UsageModelLine]
+        let providerRows: [UsageModelLine]
         public let whole: UsageModelUse
         /// What "Other" consists of, biggest first ("Astra $4,738"); empty without an "Other" row.
         let otherMembers: [String]
@@ -192,6 +193,11 @@ public struct UsageOverviewSpend: Sendable, Equatable {
 
         func chart(_ breakdown: UsageOverviewBreakdown) -> UsageDayChartData {
             breakdown == .providers ? self.providerChart : self.modelChart
+        }
+
+        func breakdownTitle(_ breakdown: UsageOverviewBreakdown) -> String {
+            let label = breakdown == .providers ? "By provider" : "By model"
+            return "\(label) · \(self.customTitle ?? self.period.short)"
         }
 
         /// "Other: Astra $4,738, Sol 5.6 $1,942 and 4 more." with the first `count` members named.
@@ -852,11 +858,14 @@ public struct UsageOverviewSpend: Sendable, Equatable {
     {
         let plan = Self.rowPlan(split: split, order: order, hasOther: hasOther, palette: palette)
         var providerBars: [UsageDayChartData.Bar] = []
+        var providerTotals: [UsageOverviewProviderKind: UsageModelUse] = [:]
         var modelBars: [UsageDayChartData.Bar] = []
         var notes: [String: String] = [:]
         for day in days where includes(day.key) {
             for kind in shownKinds {
-                if let use = day.byProvider[kind], use.usd > 0 {
+                guard let use = day.byProvider[kind] else { continue }
+                providerTotals[kind, default: UsageModelUse()].add(use)
+                if use.usd > 0 {
                     providerBars.append(.init(
                         key: day.key, date: day.date, series: kind.title, color: kind.seriesColor, usd: use.usd))
                 }
@@ -876,6 +885,10 @@ public struct UsageOverviewSpend: Sendable, Equatable {
             if tokens > 0 {
                 notes[day.key] = "\(UsageFormat.tokens(tokens)) tokens"
             }
+        }
+        let providerRows = shownKinds.compactMap { kind -> UsageModelLine? in
+            guard let use = providerTotals[kind], use.usd > 0 else { return nil }
+            return UsageModelLine(id: kind.rawValue, label: kind.title, color: kind.seriesColor, use: use)
         }
         var rows = plan.named.map { key in
             UsageModelLine(
@@ -932,6 +945,7 @@ public struct UsageOverviewSpend: Sendable, Equatable {
             providerChart: providerChart,
             modelChart: modelChart,
             rows: rows,
+            providerRows: providerRows,
             whole: split.values.reduce(UsageModelUse(), +),
             otherMembers: members,
             otherIsEmpty: otherIsEmpty,

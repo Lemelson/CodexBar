@@ -81,8 +81,7 @@ struct UsageOverviewBreakdownRow: View {
     }
 }
 
-/// One period (or one zoom): the chart pair and the model rows. Pure data in, so `.equatable()` skips it on a
-/// switch. Every layer has the same number of model rows and a one-line note, so they all have one height.
+/// One period or zoom. The equatable layer keeps its content in place when the split changes.
 struct UsageOverviewPeriodLayer: View, Equatable {
     let data: UsageOverviewSpend.Period
     let chartID: String
@@ -91,38 +90,51 @@ struct UsageOverviewPeriodLayer: View, Equatable {
     static let nameWidth: CGFloat = 66
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            UsageOverviewChartPair(data: self.data, chartID: self.chartID)
-            UsageModelRows(
-                title: "By model · \(self.data.customTitle ?? self.data.period.short)",
-                lines: self.data.rows,
-                total: self.data.whole.usd,
-                nameWidth: Self.nameWidth,
-                notes: (0...self.data.otherMembers.count).reversed().compactMap { self.data.otherNote(naming: $0) })
-        }
+        UsageOverviewBreakdownStack(data: self.data, chartID: self.chartID)
     }
 }
 
-/// The period's chart by provider and by model, both laid out, one visible. Only this leaf observes the split.
-struct UsageOverviewChartPair: View {
+/// Keep both charts and both tables laid out so NSMenu keeps one height when the split changes.
+struct UsageOverviewBreakdownStack: View {
     let data: UsageOverviewSpend.Period
     let chartID: String
-    @ObservedObject private var selection = UsageOverviewSelection.shared
+    @ObservedObject var selection: UsageOverviewSelection = .shared
     @Environment(\.usageChartLayerShown) private var layerShown
 
     var body: some View {
         let chosen = self.selection.breakdown
-        ZStack(alignment: .topLeading) {
-            ForEach(UsageOverviewBreakdown.allCases) { breakdown in
-                let shown = breakdown == chosen
-                UsageOverviewChartLayer(data: self.data.chart(breakdown), chartID: self.chartID)
-                    .equatable()
-                    .opacity(shown ? 1 : 0)
-                    .allowsHitTesting(shown)
-                    .accessibilityHidden(!shown)
-                    .environment(\.usageChartLayerShown, self.layerShown && shown)
+        VStack(alignment: .leading, spacing: 9) {
+            ZStack(alignment: .topLeading) {
+                ForEach(UsageOverviewBreakdown.allCases) { breakdown in
+                    let shown = breakdown == chosen
+                    UsageOverviewChartLayer(data: self.data.chart(breakdown), chartID: self.chartID)
+                        .equatable()
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                        .environment(\.usageChartLayerShown, self.layerShown && shown)
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                ForEach(UsageOverviewBreakdown.allCases) { breakdown in
+                    let shown = breakdown == chosen
+                    let isModel = breakdown == .models
+                    UsageModelRows(
+                        title: self.data.breakdownTitle(breakdown),
+                        lines: isModel ? self.data.rows : self.data.providerRows,
+                        total: self.data.whole.usd,
+                        nameWidth: UsageOverviewPeriodLayer.nameWidth,
+                        notes: isModel ? self.modelNotes : [])
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                }
             }
         }
+    }
+
+    private var modelNotes: [String] {
+        (0...self.data.otherMembers.count).reversed().compactMap { self.data.otherNote(naming: $0) }
     }
 }
 
