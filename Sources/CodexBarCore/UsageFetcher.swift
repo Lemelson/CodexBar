@@ -1242,9 +1242,9 @@ public struct UsageFetcher: Sendable {
         email: String,
         workspaceID: String,
         idempotencyKey: UUID,
-        maySubmit: @MainActor @Sendable () -> Bool) async throws -> CodexExactResetOutcome?
+        maySubmit: @MainActor @Sendable (Date) -> Bool) async throws -> CodexExactResetResult
     {
-        guard !TestProcessSafety.isRunning, expected.expiresAt > Date() else { return nil }
+        guard !TestProcessSafety.isRunning, expected.expiresAt > Date() else { return .skipped }
         let overrides = [
             "-c", #"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
             "-c", #"cli_auth_credentials_store="file""#,
@@ -1257,17 +1257,16 @@ public struct UsageFetcher: Sendable {
             resolveExecutable: self.codexExecutableResolver)
         defer { rpc.shutdown() }
         try await rpc.initialize(clientName: "codexbar", clientVersion: "0.5.4")
-        let account = try await rpc.fetchAccount()
-        guard case let .chatgpt(actualEmail, _)? = account.account,
-              actualEmail.caseInsensitiveCompare(email) == .orderedSame
-        else { return nil }
-        let inventory = try await rpc.fetchResetInventory()
-        guard let creditID = inventory.matchingCreditID(expected, workspaceID: workspaceID, now: Date()),
-              await maySubmit(),
-              expected.expiresAt > Date()
-        else { return nil }
-        try Task.checkCancellation()
-        return try await rpc.consumeResetCredit(id: creditID, idempotencyKey: idempotencyKey)
+        return try await CodexExactResetRequest.run(
+            expected: expected, email: email, workspaceID: workspaceID,
+            readEmail: {
+                let account = try await rpc.fetchAccount()
+                guard case let .chatgpt(actualEmail, _)? = account.account else { return nil }
+                return actualEmail
+            },
+            readInventory: { try await rpc.fetchResetInventory() },
+            maySubmit: maySubmit,
+            consume: { try await rpc.consumeResetCredit(id: $0, idempotencyKey: idempotencyKey) })
     }
 
     public func loadLatestCLIAccountSnapshot() async throws -> CodexCLIAccountSnapshot {

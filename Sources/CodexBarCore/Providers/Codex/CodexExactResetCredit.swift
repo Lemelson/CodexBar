@@ -18,7 +18,9 @@ public struct CodexExactResetCredit: Equatable, Sendable {
             && count == self.inventoryIDs.count
             && Set(available.map(\.id)) == self.inventoryIDs
             && available.contains {
-                $0.id == self.id && $0.expiresAt == self.expiresAt && $0.resetType == "codexRateLimits"
+                $0.id == self.id && $0.resetType == "codexRateLimits"
+                    && $0.expiresAt?.timeIntervalSince1970.rounded(.down)
+                    == self.expiresAt.timeIntervalSince1970.rounded(.down)
             }
     }
 }
@@ -30,13 +32,19 @@ public enum CodexExactResetOutcome: String, Decodable, Sendable {
     case noCredit
 }
 
-struct CodexRPCResetInventory: Decodable {
-    struct Summary: Decodable {
+public enum CodexExactResetResult: Equatable, Sendable {
+    case changed
+    case skipped
+    case finished(CodexExactResetOutcome)
+}
+
+struct CodexRPCResetInventory: Decodable, Sendable {
+    struct Summary: Decodable, Sendable {
         let availableCount: Int
         let credits: [Credit]?
     }
 
-    struct Credit: Decodable {
+    struct Credit: Decodable, Sendable {
         let id: String
         let resetType: String
         let status: CodexRateLimitResetCreditStatus
@@ -55,14 +63,44 @@ struct CodexRPCResetInventory: Decodable {
     let accountId: String?
     let rateLimitResetCredits: Summary?
 
-    func matchingCreditID(_ expected: CodexExactResetCredit, workspaceID: String, now: Date) -> String? {
-        guard self.accountId == workspaceID,
+    func matchingCredit(_ expected: CodexExactResetCredit, workspaceID: String, now: Date) -> Credit? {
+        guard let workspace = ManagedCodexAccount.normalizeWorkspaceAccountID(workspaceID),
+              ManagedCodexAccount.normalizeWorkspaceAccountID(self.accountId) == workspace,
               let summary = self.rateLimitResetCredits,
               let rows = summary.credits,
               expected.matches(credits: rows.map(\.model), count: summary.availableCount, now: now),
               let row = rows.first(where: { $0.model.id == expected.id }),
               !row.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return row.id
+        return row
+    }
+}
+
+enum CodexExactResetRequest {
+    static func run(
+        expected: CodexExactResetCredit,
+        email: String,
+        workspaceID: String,
+        now: @Sendable () -> Date = { Date() },
+        readEmail: @Sendable () async throws -> String?,
+        readInventory: @Sendable () async throws -> CodexRPCResetInventory,
+        maySubmit: @MainActor @Sendable (Date) -> Bool,
+        consume: @Sendable (String) async throws -> CodexExactResetOutcome) async throws -> CodexExactResetResult
+    {
+        guard expected.expiresAt > now() else { return .skipped }
+        guard let actualEmail = try await readEmail(),
+              actualEmail.caseInsensitiveCompare(email) == .orderedSame
+        else { return .changed }
+
+        let inventory = try await readInventory()
+        guard let row = inventory.matchingCredit(expected, workspaceID: workspaceID, now: now()),
+              let seconds = row.expiresAt
+        else { return .changed }
+
+        let deadline = min(expected.expiresAt, Date(timeIntervalSince1970: seconds))
+        try Task.checkCancellation()
+        guard deadline > now(), await maySubmit(deadline), deadline > now() else { return .skipped }
+        try Task.checkCancellation()
+        return try await .finished(consume(row.id))
     }
 }

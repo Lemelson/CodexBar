@@ -25,15 +25,17 @@ struct LemelsonCodexResetScope: Sendable {
     }
 
     func credentials(
+        requireUnexpiredToken: Bool = true,
+        requireNativeWorkspace: Bool = false,
+        requireMatchingFingerprint: Bool = true,
         read: (URL) throws -> Data = { try CodexCredentialFileAccess.read(at: $0) })
         -> (token: String, accountID: String?)?
     {
-        guard let fingerprint = self.account.authFingerprint,
-              let data = try? read(CodexAuthFingerprint.authFileURL(homePath: self.home)),
-              CodexAuthFingerprint.fingerprint(data: data) == fingerprint,
+        guard let data = try? read(CodexAuthFingerprint.authFileURL(homePath: self.home)),
+              !requireMatchingFingerprint || self.matchesFingerprint(data),
               let credentials = try? CodexOAuthCredentialsStore.parse(data: data),
               !credentials.isAPIKey, !credentials.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              credentials.expiresAt.map({ $0 > Date() }) != false
+              !requireUnexpiredToken || credentials.expiresAt.map({ $0 > Date() }) != false
         else { return nil }
         let workspace = ManagedCodexAccount.normalizeWorkspaceAccountID(self.account.workspaceAccountID)
         let native = ManagedCodexAccount.normalizeWorkspaceAccountID(credentials.accountId)
@@ -42,10 +44,16 @@ struct LemelsonCodexResetScope: Sendable {
         else { return nil }
         if native != workspace {
             // An explicitly selected managed workspace can differ from the owner's native default.
-            guard case .managedAccount = self.account.selectionSource, workspace != nil, native != nil
+            guard !requireNativeWorkspace, case .managedAccount = self.account.selectionSource,
+                  workspace != nil, native != nil
             else { return nil }
         }
         return (credentials.accessToken, workspace)
+    }
+
+    private func matchesFingerprint(_ data: Data) -> Bool {
+        guard let fingerprint = self.account.authFingerprint else { return false }
+        return CodexAuthFingerprint.fingerprint(data: data) == fingerprint
     }
 
     func redeem() async -> UsageResetOutcome {
@@ -227,26 +235,26 @@ extension StatusItemController {
         let accountID = account.id
         return .available(account: name, redeem: { @MainActor [weak self] kind in
             guard kind == .codex else { return .failure("Wrong reset type") }
-            guard let self, self.resetReminders.beginManual(account) else {
+            guard let self, self.resetReminders.beginManual() else {
                 return .failure("A reset is already in progress")
             }
-            defer { self.resetReminders.endManual(account) }
-            return await scope.redeem()
+            let outcome = await scope.redeem()
+            self.resetReminders.endManual(account, outcome: outcome)
+            return outcome
         }, onCompletion: { [weak self] outcome in
             guard outcome == .success || outcome == .unconfirmed else { return }
-            self?.lemelsonRefreshAfterReset(["--switch", "--provider", "codex"])
-            Task.detached(priority: .userInitiated) { [weak self] in
-                await MainActor.run {
-                    guard let self else { return }
-                    Task { @MainActor in
-                        await ProviderInteractionContext.$current.withValue(.background) {
-                            await self.store.refreshProvider(.codex, codexAccountIDs: [accountID])
-                        }
-                        self.lemelsonRefreshAfterReset(["--switch", "--provider", "codex"])
-                    }
-                }
+            Task { @MainActor in
+                await self?.lemelsonRefreshCodexAfterReset(accountID: accountID)
             }
         })
+    }
+
+    func lemelsonRefreshCodexAfterReset(accountID: String) async {
+        self.lemelsonRefreshAfterReset(["--switch", "--provider", "codex"])
+        await ProviderInteractionContext.$current.withValue(.background) {
+            await self.store.refreshProvider(.codex, codexAccountIDs: [accountID])
+        }
+        self.lemelsonRefreshAfterReset(["--switch", "--provider", "codex"])
     }
 
     func lemelsonClaudeResetActions(

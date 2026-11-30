@@ -20,6 +20,8 @@ struct LemelsonExpiringResetTests {
         #expect(LemelsonResetReminderStage.canApplyAutomatically(
             firstShown: now.addingTimeInterval(-60), expiresAt: expiry, availableCredits: 1, now: now))
         #expect(!LemelsonResetReminderStage.canApplyAutomatically(
+            firstShown: now.addingTimeInterval(-59), expiresAt: expiry, availableCredits: 1, now: now))
+        #expect(!LemelsonResetReminderStage.canApplyAutomatically(
             firstShown: now.addingTimeInterval(-60), expiresAt: now, availableCredits: 1, now: now))
         #expect(!LemelsonResetReminderStage.canApplyAutomatically(
             firstShown: now.addingTimeInterval(-60), expiresAt: expiry, availableCredits: 2, now: now))
@@ -67,9 +69,81 @@ struct LemelsonExpiringResetTests {
         #expect(credit.model.expiresAt == expiry)
         let now = Date(timeIntervalSince1970: 10000)
         let selected = CodexExactResetCredit(id: expected.id, expiresAt: expiry, inventoryIDs: [expected.id])
-        #expect(inventory.matchingCreditID(selected, workspaceID: "workspace", now: now) == "rpc-credit")
-        #expect(inventory.matchingCreditID(selected, workspaceID: "other-workspace", now: now) == nil)
-        #expect(inventory.matchingCreditID(selected, workspaceID: "workspace", now: expiry) == nil)
+        #expect(inventory.matchingCredit(selected, workspaceID: " Workspace ", now: now)?.id == "rpc-credit")
+        #expect(inventory.matchingCredit(selected, workspaceID: "other-workspace", now: now) == nil)
+        #expect(inventory.matchingCredit(selected, workspaceID: "workspace", now: expiry) == nil)
+        let fractional = CodexExactResetCredit(
+            id: expected.id, expiresAt: expiry.addingTimeInterval(0.125), inventoryIDs: [expected.id])
+        #expect(inventory.matchingCredit(fractional, workspaceID: "workspace", now: now)?.id == "rpc-credit")
+        #expect(inventory.matchingCredit(fractional, workspaceID: "workspace", now: expiry) == nil)
+    }
+
+    @Test
+    func warningsRearmAfterAnInventoryChangeOrMissingSnapshot() {
+        var warning = LemelsonResetWarning<String>()
+        let now = Date()
+        warning.update("first")
+        warning.firstShown = now
+        warning.update("first")
+        #expect(warning.firstShown == now)
+        warning.update(nil)
+        #expect(warning.firstShown == nil)
+        warning.update("first")
+        #expect(warning.firstShown == nil)
+        warning.firstShown = now
+        warning.update("replacement")
+        #expect(warning.firstShown == nil)
+    }
+
+    @Test
+    func manualCheckingCancelledAndSubmittedAreMutuallyExclusive() {
+        var attempt = LemelsonResetAttempt.idle
+        #expect([attempt.begin(.manual), attempt.begin(.checking)] == [true, false])
+        attempt = .idle
+        #expect([attempt.begin(.checking), attempt.begin(.manual), attempt.cancel(), attempt.submit()]
+            == [true, false, true, false])
+        attempt = .idle
+        #expect([attempt.begin(.checking), attempt.submit(), attempt.submit(), attempt.cancel(), attempt.begin(.manual)]
+            == [true, true, false, false, false])
+    }
+
+    @Test(arguments: [
+        ("other@example.com", "workspace", true, CodexExactResetResult.changed),
+        ("owner@example.com", "other-workspace", true, .changed),
+        ("owner@example.com", "workspace", false, .skipped),
+        ("owner@example.com", "workspace", true, .finished(.reset)),
+    ])
+    func requestOnlyCallsTheFakeConsumerForExactAccountAndConsent(
+        _ actualEmail: String, _ workspace: String, _ consent: Bool,
+        _ expectedResult: CodexExactResetResult) async throws
+    {
+        let now = Date(timeIntervalSince1970: 10000)
+        let expiry = now.addingTimeInterval(290)
+        let row = CodexRPCResetInventory.Credit(
+            id: "target", resetType: "codexRateLimits", status: .available,
+            grantedAt: 7000, expiresAt: expiry.timeIntervalSince1970)
+        let inventory = CodexRPCResetInventory(
+            accountId: workspace, rateLimitResetCredits: .init(availableCount: 1, credits: [row]))
+        let selected = CodexExactResetCredit(id: row.model.id, expiresAt: expiry, inventoryIDs: [row.model.id])
+        let consumer = FakeConsumer()
+        let result = try await CodexExactResetRequest.run(
+            expected: selected, email: "owner@example.com", workspaceID: "workspace", now: { now },
+            readEmail: { actualEmail }, readInventory: { inventory },
+            maySubmit: { deadline in
+                #expect(deadline == expiry)
+                return consent
+            }, consume: { await consumer.consume($0) })
+        #expect(result == expectedResult)
+        #expect(await consumer.ids == (expectedResult == .finished(.reset) ? ["target"] : []))
+    }
+
+    private actor FakeConsumer {
+        private(set) var ids: [String] = []
+
+        func consume(_ id: String) -> CodexExactResetOutcome {
+            self.ids.append(id)
+            return .reset
+        }
     }
 
     private static func credit(_ id: String, expiry: Date) -> CodexRateLimitResetCredit {

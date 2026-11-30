@@ -7,6 +7,7 @@ import SwiftUI
 
 enum LemelsonResetReminderStage {
     static let automaticWindow: TimeInterval = 300
+    static let minimumWarning: TimeInterval = 60
 
     static func minutes(remaining: TimeInterval) -> Int? {
         guard remaining > 0 else { return nil }
@@ -19,12 +20,46 @@ enum LemelsonResetReminderStage {
         let remaining = expiresAt.timeIntervalSince(now)
         return availableCredits == 1 && remaining > 0 && remaining <= self.automaticWindow
             && expiresAt.timeIntervalSince(firstShown) > self.automaticWindow
+            && now.timeIntervalSince(firstShown) >= self.minimumWarning
+    }
+}
+
+enum LemelsonResetAttempt: Equatable {
+    case idle, manual, checking, cancelled, submitted
+
+    mutating func begin(_ attempt: Self) -> Bool {
+        guard self == .idle, attempt == .manual || attempt == .checking else { return false }
+        self = attempt
+        return true
+    }
+
+    mutating func cancel() -> Bool {
+        guard self == .checking else { return false }
+        self = .cancelled
+        return true
+    }
+
+    mutating func submit() -> Bool {
+        guard self == .checking else { return false }
+        self = .submitted
+        return true
+    }
+}
+
+struct LemelsonResetWarning<Offer: Equatable> {
+    private(set) var offer: Offer?
+    var firstShown: Date?
+
+    mutating func update(_ candidate: Offer?) {
+        if self.offer != candidate { self.firstShown = nil }
+        self.offer = candidate
     }
 }
 
 @MainActor
 final class LemelsonResetReminders {
     static let enabledKey = "lemelsonResetRemindersEnabled"
+    static let automaticKey = "lemelsonAutomaticCodexResetEnabled"
     private static let suppressionKey = "lemelsonResetReminderSuppression"
 
     struct CodexOffer: Equatable {
@@ -33,6 +68,15 @@ final class LemelsonResetReminders {
 
         var key: String {
             LemelsonResetReminders.codexKey(self.account)
+        }
+
+        var creditKey: String {
+            self.key + ":" + self.credit.id
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.account.id == rhs.account.id && lhs.account.authFingerprint == rhs.account.authFingerprint
+                && lhs.key == rhs.key && lhs.credit == rhs.credit
         }
     }
 
@@ -43,12 +87,11 @@ final class LemelsonResetReminders {
         let expiresAt: Date
     }
 
-    private var codex: (offer: CodexOffer, firstShown: Date?)?
+    private var codex = LemelsonResetWarning<CodexOffer>()
     private var claude: ClaudeOffer?
     private var applying: CodexOffer?
-    private var cancelled = false
-    private var submitted = false
-    private var manualRunning = false
+    private var attempt: LemelsonResetAttempt = .idle
+    private var retry: (offer: CodexOffer, after: Date)?
     private var panel: NSPanel?
     private var rendered: [String] = []
 
@@ -56,83 +99,71 @@ final class LemelsonResetReminders {
         UserDefaults.standard.bool(forKey: Self.enabledKey)
     }
 
-    func beginManual(_ account: CodexVisibleAccount) -> Bool {
-        guard self.applying == nil, !self.manualRunning else { return false }
-        self.manualRunning = true
-        if self.enabled {
-            self.suppress(Self.codexKey(account), until: Date().addingTimeInterval(3600))
-            if self.codex?.offer.key == Self.codexKey(account) { self.codex = nil }
-        }
-        return true
+    private var automaticEnabled: Bool {
+        UserDefaults.standard.bool(forKey: Self.automaticKey)
     }
 
-    func endManual(_ account: CodexVisibleAccount) {
-        self.manualRunning = false
-        if self.enabled {
-            self.suppress(Self.codexKey(account), until: Date().addingTimeInterval(3600))
-        }
+    func beginManual() -> Bool {
+        self.attempt.begin(.manual)
+    }
+
+    func endManual(_ account: CodexVisibleAccount, outcome: UsageResetOutcome) {
+        self.attempt = .idle
+        guard outcome == .success || outcome == .unconfirmed else { return }
+        let key = Self.codexKey(account)
+        self.suppress(key, until: Date().addingTimeInterval(3600))
+        if self.codex.offer?.key == key { self.codex.update(nil) }
     }
 
     func update(controller: StatusItemController, now: Date) {
         guard self.enabled else {
-            if !self.submitted { self.cancelled = true }
-            self.codex = nil
+            _ = self.attempt.cancel()
+            self.codex.update(nil)
             self.claude = nil
             self.hidePanel()
             return
         }
 
-        if self.applying == nil, !self.manualRunning {
+        if self.attempt == .idle {
             let candidate = controller.codexResetReminderOffer(now: now)
-            if let previous = self.codex?.offer, previous != candidate {
-                // Inventory or account identity changed. A different credit needs its own warning.
-                self.suppress(previous.key, until: previous.credit.expiresAt)
-                self.codex = nil
-            }
-            if let candidate, !self.isSuppressed(candidate.key, now: now), self.codex == nil {
-                self.codex = (candidate, nil)
-            }
+            self.codex.update(candidate.flatMap { self.canUse($0, now: now) ? $0 : nil })
         }
         self.claude = controller.claudeResetReminderOffers(now: now)
             .first { !self.isSuppressed($0.key, now: now) }
         self.render(controller: controller, now: now)
 
-        guard let pending = self.codex, self.panel?.isVisible == true else { return }
-        guard let firstShown = pending.firstShown else {
-            self.codex?.firstShown = now
+        guard self.attempt == .idle, let offer = self.codex.offer, self.panel?.isVisible == true else { return }
+        guard self.automaticEnabled else {
+            self.codex.firstShown = nil
+            return
+        }
+        guard let firstShown = self.codex.firstShown else {
+            self.codex.firstShown = now
             return
         }
         if LemelsonResetReminderStage.canApplyAutomatically(
-            firstShown: firstShown,
-            expiresAt: pending.offer.credit.expiresAt,
-            availableCredits: pending.offer.credit.inventoryIDs.count,
-            now: now)
+            firstShown: firstShown, expiresAt: offer.credit.expiresAt,
+            availableCredits: offer.credit.inventoryIDs.count, now: now)
         {
-            self.apply(pending.offer, automatically: true, controller: controller)
+            self.apply(offer, automatically: true, controller: controller)
         }
     }
 
     private func apply(_ offer: CodexOffer, automatically: Bool, controller: StatusItemController) {
         let now = Date()
-        guard self.enabled, self.applying == nil, !self.manualRunning,
-              self.codex?.offer == offer, now < offer.credit.expiresAt,
-              !self.isSuppressed(offer.key, now: now)
+        guard self.enabled, self.codex.offer == offer, now < offer.credit.expiresAt, self.canUse(offer, now: now)
         else { return }
-        guard let workspaceID = offer.account.workspaceAccountID,
-              let scope = controller.currentResetReminderScope(for: offer.account)
+        if let retry, retry.offer == offer, retry.after > now { return }
+        guard self.attempt.begin(.checking) else { return }
+        guard let workspaceID = ManagedCodexAccount.normalizeWorkspaceAccountID(offer.account.workspaceAccountID),
+              let scope = controller.currentResetReminderScope(for: offer.account, requireOriginalFingerprint: true)
         else {
-            self.suppress(offer.key, until: offer.credit.expiresAt)
-            self.codex = nil
-            self.render(controller: controller, now: now)
-            self.notify("The active Codex account changed. Open Usage to review.")
+            self.attempt = .idle
+            self.scheduleRetry(for: offer, message: "Could not verify the active Codex login. Check Usage.")
             return
         }
 
         self.applying = offer
-        self.cancelled = false
-        self.submitted = false
-        self.codex = nil
-        self.suppress(offer.key, until: now.addingTimeInterval(3600))
         self.render(controller: controller, now: now)
 
         var environment = ProcessInfo.processInfo.environment
@@ -144,76 +175,113 @@ final class LemelsonResetReminders {
             guard let self, let controller else { return }
             defer {
                 self.applying = nil
+                self.attempt = .idle
                 self.update(controller: controller, now: Date())
             }
-            let result: CodexExactResetOutcome?
+            let result: CodexExactResetResult
             do {
                 result = try await fetcher.consumeExactResetCredit(
                     offer.credit, email: scope.account.email, workspaceID: workspaceID, idempotencyKey: UUID(),
-                    maySubmit: { [weak self, weak controller] in
-                        guard let self, let controller, self.enabled, !self.cancelled,
-                              controller.currentResetReminderScope(for: offer.account) != nil,
-                              !automatically
-                              || offer.credit.expiresAt.timeIntervalSinceNow <= LemelsonResetReminderStage
-                              .automaticWindow
+                    maySubmit: { deadline in
+                        let now = Date()
+                        guard self.enabled, now < deadline,
+                              controller.currentResetReminderScope(
+                                  for: offer.account, requireOriginalFingerprint: false)?.home == scope.home,
+                              !automatically || (self.automaticEnabled
+                                  && offer.credit.expiresAt.timeIntervalSince(now)
+                                  <= LemelsonResetReminderStage.automaticWindow),
+                              self.attempt.submit()
                         else { return false }
-                        self.submitted = true
-                        self.render(controller: controller, now: Date())
+                        self.suppress(offer.key, until: now.addingTimeInterval(3600))
+                        self.codex.update(nil)
                         return true
                     })
             } catch {
-                if !self.cancelled {
-                    self.notify(self.submitted
-                        ? "The reset could not be confirmed. Check Usage before applying another."
-                        : "Could not verify the credit. Please check Codex Usage.")
+                switch self.attempt {
+                case .submitted:
+                    self.notify("The reset could not be confirmed. Check Usage before applying another.")
+                    await controller.lemelsonRefreshCodexAfterReset(accountID: offer.account.id)
+                case .checking:
+                    self.scheduleRetry(for: offer)
+                case .idle, .manual, .cancelled:
+                    break
                 }
                 return
             }
+
             switch result {
-            case .reset, .alreadyRedeemed:
+            case .finished(.reset):
                 self.notify("The selected Codex reset was applied.")
-                await ProviderInteractionContext.$current.withValue(.background) {
-                    await controller.store.refreshProvider(.codex, codexAccountIDs: [offer.account.id])
-                }
-            case .noCredit, .nothingToReset, nil:
-                if !self.cancelled {
-                    self.notify("The selected credit or its eligibility changed. Open Usage to review.")
+                await controller.lemelsonRefreshCodexAfterReset(accountID: offer.account.id)
+            case .finished(.alreadyRedeemed):
+                self.notify("Codex reports that this reset was already applied.")
+                await controller.lemelsonRefreshCodexAfterReset(accountID: offer.account.id)
+            case .finished(.noCredit), .finished(.nothingToReset):
+                self.notify("The selected credit or its eligibility changed. Open Usage to review.")
+                await controller.lemelsonRefreshCodexAfterReset(accountID: offer.account.id)
+            case .changed:
+                guard self.attempt == .checking else { return }
+                self.suppress(offer.creditKey, until: offer.credit.expiresAt)
+                self.codex.update(nil)
+                self.notify("The selected credit or its eligibility changed. Open Usage to review.")
+            case .skipped:
+                if self.attempt == .checking, self.enabled, !automatically || self.automaticEnabled {
+                    self.scheduleRetry(for: offer)
                 }
             }
         }
     }
 
+    private func scheduleRetry(
+        for offer: CodexOffer,
+        message: String = "Could not verify the credit. The check can be retried before it expires.")
+    {
+        if self.retry?.offer != offer {
+            self.notify(message)
+        }
+        self.retry = (offer, Date().addingTimeInterval(30))
+    }
+
+    private func canUse(_ offer: CodexOffer, now: Date) -> Bool {
+        !self.isSuppressed(offer.key, now: now) && !self.isSuppressed(offer.creditKey, now: now)
+    }
+
     private func render(controller: StatusItemController, now: Date) {
         var rows: [ResetReminderRow] = []
-        if let offer = self.applying {
+        if let offer = self.applying, self.attempt != .cancelled {
+            let submitted = self.attempt == .submitted
             rows.append(ResetReminderRow(
                 id: offer.key, title: "Codex · \(controller.resetReminderName(offer.account.displayName))",
-                detail: self.submitted ? "Applying the selected credit…" : "Checking the selected credit…",
-                actionLabel: nil, action: nil, cancel: self.submitted ? nil : { [weak self, weak controller] in
-                    guard let self, let controller, !self.submitted else { return }
-                    self.cancelled = true
+                detail: submitted ? "Applying the selected credit…" : "Checking the selected credit…",
+                actionLabel: nil, action: nil, cancel: submitted ? nil : { [weak self, weak controller] in
+                    guard let self, let controller, self.attempt.cancel() else { return }
+                    self.cancel(offer)
                     self.render(controller: controller, now: Date())
                 }))
-        } else if let pending = self.codex,
+        } else if self.applying == nil, let offer = self.codex.offer,
                   let stage = LemelsonResetReminderStage.minutes(
-                      remaining: pending.offer.credit.expiresAt.timeIntervalSince(now))
+                      remaining: offer.credit.expiresAt.timeIntervalSince(now))
         {
-            let offer = pending.offer
-            let hasAutomaticWarning = offer.credit.inventoryIDs.count == 1
-                && offer.credit.expiresAt.timeIntervalSince(pending.firstShown ?? now)
+            let hasAutomaticWarning = self.automaticEnabled && offer.credit.inventoryIDs.count == 1
+                && offer.credit.expiresAt.timeIntervalSince(self.codex.firstShown ?? now)
                 > LemelsonResetReminderStage.automaticWindow
+            let isWaitingToRetry = self.retry.map { $0.offer == offer && $0.after > now } == true
+            let detail = if isWaitingToRetry {
+                "Could not check the credit. Try again shortly."
+            } else if hasAutomaticWarning {
+                "Applies in the last 5 min after a warning unless canceled."
+            } else {
+                "Apply manually to use this credit."
+            }
             rows.append(ResetReminderRow(
                 id: offer.key, title: "Codex · \(controller.resetReminderName(offer.account.displayName))",
-                detail: "Expires within \(stage) min. " + (hasAutomaticWarning
-                    ? "Applies in the last 5 min unless canceled."
-                    : "Apply manually to use this credit."),
-                actionLabel: "Apply now", action: { [weak self, weak controller] in
+                detail: "Expires within \(stage) min. " + detail,
+                actionLabel: isWaitingToRetry ? nil : "Apply now", action: { [weak self, weak controller] in
                     guard let self, let controller else { return }
                     self.apply(offer, automatically: false, controller: controller)
                 }, cancel: { [weak self, weak controller] in
-                    guard let self, let controller, self.codex?.offer == offer else { return }
-                    self.suppress(offer.key, until: offer.credit.expiresAt)
-                    self.codex = nil
+                    guard let self, let controller, self.codex.offer == offer else { return }
+                    self.cancel(offer)
                     self.render(controller: controller, now: Date())
                 }))
         }
@@ -233,7 +301,6 @@ final class LemelsonResetReminders {
                     self.render(controller: controller, now: Date())
                 }))
         }
-        if self.cancelled { rows.removeAll { $0.id == self.applying?.key } }
         guard !rows.isEmpty else {
             self.hidePanel()
             return
@@ -243,7 +310,7 @@ final class LemelsonResetReminders {
         self.rendered = signature
 
         let panel = self.panel ?? self.makePanel()
-        let content = NSHostingView(rootView: ResetReminderView(rows: rows))
+        let content = ResetReminderHostingView(rootView: ResetReminderView(rows: rows))
         panel.contentView = content
         panel.setContentSize(content.fittingSize)
         if let frame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
@@ -263,6 +330,11 @@ final class LemelsonResetReminders {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         self.panel = panel
         return panel
+    }
+
+    private func cancel(_ offer: CodexOffer) {
+        self.suppress(offer.creditKey, until: offer.credit.expiresAt)
+        self.codex.update(nil)
     }
 
     private func hidePanel() {
@@ -289,12 +361,18 @@ final class LemelsonResetReminders {
     }
 
     private nonisolated static func codexKey(_ account: CodexVisibleAccount) -> String {
-        let identity = account.workspaceAccountID ?? account.id
+        let identity = ManagedCodexAccount.normalizeWorkspaceAccountID(account.workspaceAccountID) ?? account.id
         return Self.key(provider: "Codex", material: identity)
     }
 
     nonisolated static func key(provider: String, material: String) -> String {
         "\(provider):\(SHA256.hash(data: Data(material.utf8)))"
+    }
+}
+
+private final class ResetReminderHostingView: NSHostingView<ResetReminderView> {
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
+        true
     }
 }
 
@@ -381,14 +459,25 @@ extension StatusItemController {
         return .init(account: account, credit: .init(id: credit.id, expiresAt: expiresAt, inventoryIDs: ids))
     }
 
-    func currentResetReminderScope(for expected: CodexVisibleAccount) -> LemelsonCodexResetScope? {
+    func currentResetReminderScope(
+        for expected: CodexVisibleAccount, requireOriginalFingerprint: Bool) -> LemelsonCodexResetScope?
+    {
         guard self.store.isEnabled(.codex),
+              let workspace = ManagedCodexAccount.normalizeWorkspaceAccountID(expected.workspaceAccountID),
               let account = self.store.codexVisibleAccountProjectionWithCurrentManagedAuth().visibleAccounts
                   .first(where: \.isActive),
-                  account.id == expected.id, account.workspaceAccountID == expected.workspaceAccountID,
-                  account.authFingerprint == expected.authFingerprint,
-                  let scope = self.lemelsonCodexResetScope(for: account),
-                  let credentials = scope.credentials(), credentials.accountID == account.workspaceAccountID
+                  account.id == expected.id,
+                  ManagedCodexAccount.normalizeWorkspaceAccountID(account.workspaceAccountID) == workspace,
+                  CodexIdentityResolver.normalizeEmail(account.email) == CodexIdentityResolver
+                      .normalizeEmail(expected.email),
+                      !requireOriginalFingerprint || account.authFingerprint == expected.authFingerprint,
+                      let scope = self.lemelsonCodexResetScope(for: account),
+                      // The App Server may have rotated the login token. Rebind the same home, owner, and workspace.
+                      let credentials = scope.credentials(
+                          requireUnexpiredToken: false,
+                          requireNativeWorkspace: true,
+                          requireMatchingFingerprint: requireOriginalFingerprint),
+                      credentials.accountID == workspace
         else { return nil }
         return scope
     }
