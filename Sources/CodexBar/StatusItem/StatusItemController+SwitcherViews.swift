@@ -1,5 +1,6 @@
 import AppKit
 import CodexBarCore
+import LemelsonUsageKit
 import QuartzCore
 
 enum ProviderSwitcherSelection: Hashable {
@@ -25,8 +26,10 @@ final class ProviderSwitcherView: NSView {
     private let onSelect: (ProviderSwitcherSelection) -> Void
     private let showsIcons: Bool
     private let weeklyRemainingProvider: (ProviderInstanceID) -> Double?
+    private let resetAlertProvider: (ProviderInstanceID) -> UsageLimitCardFact.Urgency
     private var buttons: [NSButton] = []
     private var quotaIndicators: [ObjectIdentifier: QuotaIndicator] = [:]
+    private var alertDots: [ObjectIdentifier: NSView] = [:]
     private var hoverTrackingArea: NSTrackingArea?
     private var segmentWidths: [CGFloat] = []
     private let selectedBackground = NSColor.controlAccentColor.cgColor
@@ -55,6 +58,7 @@ final class ProviderSwitcherView: NSView {
         iconProvider: (UsageProvider) -> NSImage,
         pluginIconProvider: (UserProviderPlugin) -> NSImage = { _ in NSImage() },
         weeklyRemainingProvider: @escaping (ProviderInstanceID) -> Double?,
+        resetAlertProvider: @escaping (ProviderInstanceID) -> UsageLimitCardFact.Urgency = { _ in .normal },
         onSelect: @escaping (ProviderSwitcherSelection) -> Void)
     {
         let minimumGap: CGFloat = 1
@@ -90,6 +94,7 @@ final class ProviderSwitcherView: NSView {
         self.onSelect = onSelect
         self.showsIcons = showsIcons
         self.weeklyRemainingProvider = weeklyRemainingProvider
+        self.resetAlertProvider = resetAlertProvider
         self.stackedIcons = showsIcons && self.segments.count > 3
         let initialOuterPadding = Self.switcherOuterPadding(
             for: width,
@@ -166,6 +171,7 @@ final class ProviderSwitcherView: NSView {
         for (index, segment) in self.segments.enumerated() {
             let button = makeButton(index: index, segment: segment)
             self.addSubview(button)
+            self.addAlertDot(to: button)
             self.addQuotaIndicator(
                 to: button,
                 selection: segment.selection,
@@ -671,6 +677,7 @@ final class ProviderSwitcherView: NSView {
             }
             self.updateQuotaIndicatorVisibility(for: button)
         }
+        self.updateButtonStyles()
     }
 
     private func remainingPercent(for selection: ProviderSwitcherSelection) -> Double? {
@@ -680,6 +687,32 @@ final class ProviderSwitcherView: NSView {
         case .overview:
             nil
         }
+    }
+
+    private func alertUrgency(for selection: ProviderSwitcherSelection) -> UsageLimitCardFact.Urgency {
+        switch selection {
+        case let .provider(instanceID):
+            self.resetAlertProvider(instanceID)
+        case .overview:
+            .normal
+        }
+    }
+
+    private func addAlertDot(to button: NSButton) {
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.271, blue: 0.227, alpha: 1.0).cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.isHidden = true
+        button.addSubview(dot)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
+            dot.topAnchor.constraint(equalTo: button.topAnchor, constant: 3.5),
+            dot.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4.5),
+        ])
+        self.alertDots[ObjectIdentifier(button)] = dot
     }
 
     @objc private func handleSelection(_ sender: NSButton) {
@@ -693,21 +726,55 @@ final class ProviderSwitcherView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        for button in self.buttons {
+        let light = self.isLightMode()
+        let textAlertColor = light
+            ? NSColor(srgbRed: 0.851, green: 0.176, blue: 0.125, alpha: 1.0) // #D92D20
+            : NSColor(srgbRed: 1.0, green: 0.353, blue: 0.310, alpha: 1.0)   // #FF5A4F
+        let zoneAlertInk = light
+            ? NSColor(srgbRed: 0.624, green: 0.102, blue: 0.071, alpha: 1.0) // #9F1A12
+            : NSColor(srgbRed: 1.0, green: 0.482, blue: 0.447, alpha: 1.0)   // #FF7B72
+
+        for (index, button) in self.buttons.enumerated() {
             let isSelected = button.state == .on
             let isHovered = self.hoveredButtonTag == button.tag
-            button.contentTintColor = isSelected ? self.selectedTextColor : self.unselectedTextColor
+            let urgency: UsageLimitCardFact.Urgency = self.segments.indices.contains(index)
+                ? self.alertUrgency(for: self.segments[index].selection)
+                : .normal
+
+            button.contentTintColor = if isSelected {
+                self.selectedTextColor
+            } else {
+                switch urgency {
+                case .normal: self.unselectedTextColor
+                case .textAlert: textAlertColor
+                case .zoneAlert: zoneAlertInk
+                }
+            }
             button.layer?.backgroundColor = if isSelected {
                 self.selectedBackground
+            } else if urgency == .zoneAlert {
+                self.alertWashColor(light: light, hovered: isHovered)
             } else if isHovered {
                 self.hoverPlateColor()
             } else {
                 self.unselectedBackground
             }
+            if let dot = self.alertDots[ObjectIdentifier(button)] {
+                dot.isHidden = urgency == .normal
+                dot.layer?.borderWidth = isSelected ? 1 : 0
+                dot.layer?.borderColor = isSelected ? NSColor.white.withAlphaComponent(0.8).cgColor : nil
+            }
             self.updateQuotaIndicatorVisibility(for: button)
             (button as? StackedToggleButton)?.setContentTintColor(button.contentTintColor)
             (button as? InlineIconToggleButton)?.setContentTintColor(button.contentTintColor)
         }
+    }
+
+    private func alertWashColor(light: Bool, hovered: Bool) -> CGColor {
+        if light {
+            return NSColor(srgbRed: 0.851, green: 0.176, blue: 0.125, alpha: hovered ? 0.27 : 0.19).cgColor
+        }
+        return NSColor(srgbRed: 1.0, green: 0.353, blue: 0.310, alpha: hovered ? 0.34 : 0.25).cgColor
     }
 
     private func isLightMode() -> Bool {
@@ -1046,6 +1113,21 @@ extension ProviderSwitcherView {
     func _test_quotaIndicatorFillFrames() -> [NSRect] {
         self.buttons.compactMap { button in
             self.quotaIndicators[ObjectIdentifier(button)]?.fill.frame
+        }
+    }
+
+    func _test_alertDotVisibility() -> [Bool] {
+        self.buttons.map { button in
+            self.alertDots[ObjectIdentifier(button)].map { !$0.isHidden } ?? false
+        }
+    }
+
+    func _test_buttonBackgroundHasRedWash() -> [Bool] {
+        self.buttons.map { button in
+            guard let cg = button.layer?.backgroundColor,
+                  let rgb = NSColor(cgColor: cg)?.usingColorSpace(.sRGB)
+            else { return false }
+            return rgb.alphaComponent > 0.1 && rgb.redComponent > 0.7 && rgb.greenComponent < 0.45 && rgb.blueComponent < 0.4
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import CodexBarCore
 import Foundation
 import LemelsonUsageKit
 
@@ -18,6 +19,7 @@ final class LemelsonMenuBarSpendCache {
 
     private var loadedFor: Date?
     private var state: UsagePanelState?
+    var lastAlertRenderSignature: String?
 
     func current(url: URL = UsagePanelStore.defaultURL) -> UsagePanelState? {
         guard let modified = UsagePanelStore.modificationDate(of: url) else {
@@ -34,6 +36,7 @@ final class LemelsonMenuBarSpendCache {
     func invalidate() {
         self.loadedFor = nil
         self.state = nil
+        self.lastAlertRenderSignature = nil
     }
 }
 
@@ -60,6 +63,45 @@ extension StatusItemController {
         }
     }
 
+    /// Collects Claude and Codex reset credits expiring within 48 hours, combining `state.json` with live Codex reads.
+    func lemelsonExpiringResetCredits(
+        state: UsagePanelState?,
+        showsClaude: Bool? = nil,
+        showsCodex: Bool? = nil,
+        now: Date = Date()) -> [UsageResetBannerAlert.ExpiringCredit]
+    {
+        let allowClaude = showsClaude
+            ?? !self.settings.hiddenUsageItemIDs(for: .claude).contains(.claudeResetCredits)
+        let allowCodex = showsCodex
+            ?? !self.settings.hiddenUsageItemIDs(for: .codex).contains(.codexResetCredits)
+        let codexLive = allowCodex ? Self.lemelsonCodexLive(self.store.codexAccountSnapshots, now: now).byAccount : [:]
+        return UsageResetBannerAlert.expiringCredits(
+            state: state,
+            codexLive: codexLive,
+            showsClaude: allowClaude,
+            showsCodex: allowCodex,
+            now: now)
+    }
+
+    /// Two-tier B4 alert urgency for one tab in the top provider switcher (`< 48h` text+dot, `< 24h` wash+dot).
+    func lemelsonResetAlertUrgency(
+        for instanceID: ProviderInstanceID,
+        now: Date = Date()) -> UsageLimitCardFact.Urgency
+    {
+        guard let provider = instanceID.firstPartyProvider, provider == .claude || provider == .codex else {
+            return .normal
+        }
+        let state = LemelsonMenuBarSpendCache.shared.current() ?? UsagePanelStore.load()
+        let credits = self.lemelsonExpiringResetCredits(
+            state: state,
+            showsClaude: provider == .claude
+                && !self.settings.hiddenUsageItemIDs(for: .claude).contains(.claudeResetCredits),
+            showsCodex: provider == .codex
+                && !self.settings.hiddenUsageItemIDs(for: .codex).contains(.codexResetCredits),
+            now: now)
+        return UsageResetBannerAlert.tabUrgency(soonestRemaining: credits.first?.remaining)
+    }
+
     /// Draws the 24-hour dollar figure into the merged item. Returns nil when the stock layout should be drawn
     /// (turned off, under tests, no summary or no figure), otherwise whether the button already showed it.
     func lemelsonApplyMenuBarSpend(button: NSStatusBarButton, statusItem: NSStatusItem) -> Bool? {
@@ -72,40 +114,156 @@ extension StatusItemController {
                 button.toolTip = nil
                 button.setAccessibilityTitle(nil)
             }
+            LemelsonMenuBarSpendCache.shared.lastAlertRenderSignature = nil
             return nil
         }
 
+        let now = Date()
         let alwaysCents = UserDefaults.standard.bool(forKey: Self.lemelsonMenuBarSpendCentsKey)
         let partial = state.isRolling24hPartial
         let formatted = Self.lemelsonFormatMenuBarSpend(usd, alwaysCents: alwaysCents)
         let text = partial ? "≥\(formatted)" : formatted
-        let stale = Date().timeIntervalSince(state.generatedDate) > Self.lemelsonMenuBarSpendStaleAfter
-        let color: NSColor = stale && !button.isHighlighted ? .secondaryLabelColor : .labelColor
-        let font = NSFont.monospacedDigitSystemFont(
-            ofSize: Self.lemelsonMenuBarSpendFontSize(self.settings.menuBarLayoutSize),
-            weight: .regular)
-        let title = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-        let tooltip = self.lemelsonMenuBarSpendTooltip(state: state, alwaysCents: alwaysCents)
+        let stale = now.timeIntervalSince(state.generatedDate) > Self.lemelsonMenuBarSpendStaleAfter
+        let expiring = self.lemelsonExpiringResetCredits(state: state, now: now)
+        let alertState = UsageResetBannerAlert.menuBarState(soonestRemaining: expiring.first?.remaining)
+        let fontSize = Self.lemelsonMenuBarSpendFontSize(self.settings.menuBarLayoutSize)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular)
+        let tooltip = self.lemelsonMenuBarSpendTooltip(
+            state: state,
+            alwaysCents: alwaysCents,
+            expiringResets: expiring,
+            now: now)
         let appName = Self.isDebugApp(bundleIdentifier: Bundle.main.bundleIdentifier) ? "CodexBar Debug" : "CodexBar"
-        let accessibility = partial
+        var accessibility = partial
             ? "\(appName), at least \(formatted) spent in the last 24 hours, some data unavailable"
             : "\(appName), \(formatted) spent in the last 24 hours"
+        if let soonest = expiring.first?.remaining {
+            accessibility += ", reset credit expiring in \(UsageFormat.duration(soonest))"
+        }
 
         // The stock path must redraw after this one, even if its quota is unchanged.
         self.lastAppliedMergedIconRenderSignature = nil
-        let cached = button.image == nil
-            && button.attributedTitle.isEqual(to: title)
+
+        if alertState == .none {
+            let color: NSColor = stale && !button.isHighlighted ? .secondaryLabelColor : .labelColor
+            let title = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+            let cached = button.image == nil
+                && button.attributedTitle.isEqual(to: title)
+                && button.toolTip == tooltip
+                && button.accessibilityTitle() == accessibility
+            if cached { return true }
+
+            LemelsonMenuBarSpendCache.shared.lastAlertRenderSignature = nil
+            button.image = nil
+            button.imagePosition = .noImage
+            button.attributedTitle = title
+            button.toolTip = tooltip
+            button.setAccessibilityTitle(accessibility)
+            statusItem.length = Self.lemelsonMenuBarSpendWidth(title: title, gap: self.settings.menuBarLayoutGap)
+            return false
+        }
+
+        let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let timerText: String? = if case let .dotAndTimer(label) = alertState { "↺\(label)" } else { nil }
+        let signature = [
+            text,
+            timerText ?? "",
+            String(stale),
+            String(isDark),
+            String(button.isHighlighted),
+            String(format: "%.1f", fontSize),
+            self.settings.menuBarLayoutGap.rawValue,
+        ].joined(separator: "|")
+        let cached = button.image != nil
+            && button.attributedTitle.length == 0
+            && LemelsonMenuBarSpendCache.shared.lastAlertRenderSignature == signature
             && button.toolTip == tooltip
             && button.accessibilityTitle() == accessibility
         if cached { return true }
 
-        button.image = nil
-        button.imagePosition = .noImage
-        button.attributedTitle = title
+        let image = Self.lemelsonMenuBarAlertImage(
+            text: text,
+            timerText: timerText,
+            font: font,
+            stale: stale,
+            isDark: isDark,
+            highlighted: button.isHighlighted)
+        LemelsonMenuBarSpendCache.shared.lastAlertRenderSignature = signature
+        button.attributedTitle = NSAttributedString()
+        button.image = image
+        button.imagePosition = .imageOnly
         button.toolTip = tooltip
         button.setAccessibilityTitle(accessibility)
-        statusItem.length = Self.lemelsonMenuBarSpendWidth(title: title, gap: self.settings.menuBarLayoutGap)
+        let pad: CGFloat = self.settings.menuBarLayoutGap == .tight ? 3 : 10
+        statusItem.length = max(18, ceil(image.size.width) + pad)
         return false
+    }
+
+    /// Renders a Retina-sharp non-template menu bar image with a red dot (`< 48h`) and optional red timer (`< 12h`).
+    static func lemelsonMenuBarAlertImage(
+        text: String,
+        timerText: String?,
+        font: NSFont,
+        stale: Bool,
+        isDark: Bool,
+        highlighted: Bool) -> NSImage
+    {
+        let textColor: NSColor = if highlighted {
+            .white
+        } else if stale {
+            isDark ? NSColor.white.withAlphaComponent(0.55) : NSColor.black.withAlphaComponent(0.50)
+        } else {
+            isDark ? .white : .black
+        }
+        let redColor: NSColor = if highlighted {
+            .white
+        } else if isDark {
+            NSColor(srgbRed: 1.0, green: 0.353, blue: 0.310, alpha: 1.0) // #FF5A4F
+        } else {
+            NSColor(srgbRed: 0.851, green: 0.176, blue: 0.125, alpha: 1.0) // #D92D20
+        }
+        let dotColor: NSColor = if highlighted {
+            .white
+        } else if isDark {
+            NSColor(srgbRed: 1.0, green: 0.271, blue: 0.227, alpha: 1.0) // #FF453A
+        } else {
+            NSColor(srgbRed: 0.851, green: 0.176, blue: 0.125, alpha: 1.0) // #D92D20
+        }
+
+        let mainAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: textColor])
+        let mainSize = mainAttr.size()
+        let timerFont = NSFont.monospacedDigitSystemFont(ofSize: max(10, font.pointSize - 1), weight: .semibold)
+        let timerAttr = timerText.map {
+            NSAttributedString(string: $0, attributes: [.font: timerFont, .foregroundColor: redColor])
+        }
+        let timerSize = timerAttr?.size() ?? .zero
+
+        let dotSize: CGFloat = 6
+        let dotGap: CGFloat = 4
+        let timerGap: CGFloat = timerAttr == nil ? 0 : 4.5
+        let width = ceil(dotSize + dotGap + mainSize.width + timerGap + timerSize.width)
+        let height: CGFloat = 18
+
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+            let textY = floor((height - mainSize.height) / 2)
+            // Optically center the red dot against the cap height of the digits, not the full line box.
+            let capMidY = textY - font.descender + font.capHeight / 2
+            let dotRect = NSRect(x: 0, y: capMidY - dotSize / 2, width: dotSize, height: dotSize)
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+
+            let mainX = dotSize + dotGap
+            mainAttr.draw(at: NSPoint(x: mainX, y: textY))
+
+            if let timerAttr {
+                let timerX = mainX + mainSize.width + timerGap
+                let timerY = textY + (font.descender - timerFont.descender)
+                timerAttr.draw(at: NSPoint(x: timerX, y: timerY))
+            }
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 
     /// "$4.20" under $10 (or always with `alwaysCents`), otherwise whole dollars with grouping: "$182", "$1,240".
@@ -140,7 +298,12 @@ extension StatusItemController {
         return max(18, ceil(bounds.width) + (gap == .tight ? 3 : 10))
     }
 
-    func lemelsonMenuBarSpendTooltip(state: UsagePanelState, alwaysCents: Bool) -> String {
+    func lemelsonMenuBarSpendTooltip(
+        state: UsagePanelState,
+        alwaysCents: Bool,
+        expiringResets: [UsageResetBannerAlert.ExpiringCredit] = [],
+        now: Date = Date()) -> String
+    {
         func money(_ usd: Double) -> String {
             let value = usd.isFinite && usd > 0 ? usd : 0
             if !alwaysCents, value < 0.005 {
@@ -199,6 +362,17 @@ extension StatusItemController {
                 } else if let usd = block.account.usd24h {
                     lines.append("\(label): \(money(usd))")
                 }
+            }
+        }
+        if !expiringResets.isEmpty {
+            lines.append("")
+            lines.append("Reset credits expiring soon:")
+            for credit in expiringResets.prefix(4) {
+                let owner = self.settings.hidePersonalInfo ? credit.provider : "\(credit.provider) · \(credit.accountName)"
+                lines.append("  \(owner) in \(UsageFormat.duration(credit.remaining))")
+            }
+            if expiringResets.count > 4 {
+                lines.append("  +\(expiringResets.count - 4) more")
             }
         }
         let asOf = state.spend24h?.asOf.map { Date(timeIntervalSince1970: $0) } ?? state.generatedDate

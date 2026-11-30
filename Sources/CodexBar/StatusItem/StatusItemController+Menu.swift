@@ -1056,6 +1056,9 @@ extension StatusItemController {
             weeklyRemainingProvider: { [weak self] provider in
                 self?.switcherWeeklyRemaining(for: provider)
             },
+            resetAlertProvider: { [weak self] provider in
+                self?.lemelsonResetAlertUrgency(for: provider) ?? .normal
+            },
             onSelect: { [weak self, weak menu] selection in
                 guard let self, let menu else { return }
                 // lemelson: close any open hover panel or chart drag/hover before switching tabs.

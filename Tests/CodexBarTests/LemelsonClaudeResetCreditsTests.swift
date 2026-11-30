@@ -1,3 +1,6 @@
+import AppKit
+@testable import CodexBar
+@testable import CodexBarCore
 import Foundation
 import LemelsonUsageKit
 import Testing
@@ -143,6 +146,138 @@ struct LemelsonClaudeResetCreditsTests {
         ])
         #expect(account.uuid == "acc-5")
         #expect(account.resetCredits == nil)
+    }
+
+    @Test
+    func `menu bar alert uses dot under two days and adds compact red timer under twelve hours`() {
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: nil) == .none)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 0) == .none)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 48 * 3600 + 1) == .none)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 47 * 3600) == .dot)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 12 * 3600) == .dot)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 11 * 3600 + 59 * 60) == .dotAndTimer("11h"))
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 2 * 3600 + 15 * 60) == .dotAndTimer("2h"))
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 45 * 60) == .dotAndTimer("45m"))
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 20) == .dotAndTimer("1m"))
+    }
+
+    @Test
+    func `provider switcher B4 urgency uses text under two days and wash under one day`() {
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: nil) == .normal)
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: 48 * 3600 + 1) == .normal)
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: 47 * 3600) == .textAlert)
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: 24 * 3600) == .textAlert)
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: 23 * 3600 + 59 * 60) == .zoneAlert)
+    }
+
+    @Test
+    func `expiringCredits combines Claude and live Codex resets within 48h soonest first`() throws {
+        let nowTs = Self.now.timeIntervalSince1970
+        let stateJSON: [String: Any] = [
+            "generatedAt": nowTs,
+            "accounts": [
+                [
+                    "uuid": "claude-1",
+                    "name": "Account A",
+                    "short": "Account A",
+                    "resetCredits": [
+                        "measuredAt": nowTs,
+                        "credits": [
+                            ["kind": "full", "expiresAt": nowTs + 30 * 3600],
+                            ["kind": "fable", "expiresAt": nowTs + 90 * 86400],
+                        ],
+                    ],
+                ],
+            ],
+            "codex": [
+                "uuid": "codex-root",
+                "name": "Codex",
+                "short": "Codex",
+                "beta": true,
+                "accounts": [
+                    [
+                        "uuid": "codex-1",
+                        "name": "Account B",
+                        "short": "Account B",
+                        "active": true,
+                        "beta": true,
+                        "credits": [
+                            "remaining": 100.0,
+                            "resetCredits": [nowTs + 10 * 3600, nowTs + 100 * 3600],
+                            "updatedAt": nowTs,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: stateJSON)
+        let state = try JSONDecoder().decode(UsagePanelState.self, from: data)
+
+        let all = UsageResetBannerAlert.expiringCredits(state: state, now: Self.now)
+        #expect(all.count == 2)
+        #expect(all.map(\.provider) == ["Codex", "Claude"])
+        #expect(all.map(\.accountName) == ["Account B", "Account A"])
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: all.first?.remaining) == .dotAndTimer("10h"))
+
+        let claudeOnly = UsageResetBannerAlert.expiringCredits(
+            state: state, showsClaude: true, showsCodex: false, now: Self.now)
+        #expect(claudeOnly.count == 1)
+        #expect(UsageResetBannerAlert.tabUrgency(soonestRemaining: claudeOnly.first?.remaining) == .textAlert)
+    }
+
+    @MainActor
+    @Test
+    func `provider switcher B4 shows red dots and wash on unselected critical tabs`() {
+        let switcher = ProviderSwitcherView(
+            providers: [.codex, .claude, .antigravity],
+            selected: .provider(UsageProvider.claude.instanceID),
+            includesOverview: true,
+            width: 320,
+            showsIcons: true,
+            iconProvider: { _ in NSImage(size: NSSize(width: 16, height: 16)) },
+            weeklyRemainingProvider: { _ in 50 },
+            resetAlertProvider: { instanceID in
+                switch instanceID.firstPartyProvider {
+                case .codex: .zoneAlert
+                case .claude: .textAlert
+                default: .normal
+                }
+            },
+            onSelect: { _ in })
+
+        // Tabs: [Overview, Codex, Claude, Antigravity]
+        #expect(switcher._test_alertDotVisibility() == [false, true, true, false])
+        // Codex is unselected .zoneAlert -> red wash; Claude is selected -> purple (not red wash).
+        #expect(switcher._test_buttonBackgroundHasRedWash() == [false, true, false, false])
+
+        // Select Codex: purple takes over Codex's fill, red dot stays; Claude is unselected .textAlert (no wash).
+        switcher.updateSelection(.provider(UsageProvider.codex.instanceID))
+        #expect(switcher._test_alertDotVisibility() == [false, true, true, false])
+        #expect(switcher._test_buttonBackgroundHasRedWash() == [false, false, false, false])
+    }
+
+    @MainActor
+    @Test
+    func `menu bar alert image renders non-template dot and wider timer image`() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let dotOnly = StatusItemController.lemelsonMenuBarAlertImage(
+            text: "$683",
+            timerText: nil,
+            font: font,
+            stale: false,
+            isDark: true,
+            highlighted: false)
+        let withTimer = StatusItemController.lemelsonMenuBarAlertImage(
+            text: "$683",
+            timerText: "↺11h",
+            font: font,
+            stale: false,
+            isDark: true,
+            highlighted: false)
+        #expect(!dotOnly.isTemplate)
+        #expect(!withTimer.isTemplate)
+        #expect(dotOnly.size.width > 0)
+        #expect(withTimer.size.width > dotOnly.size.width + 20)
     }
 
     private static func decodeAccount(_ account: [String: Any]) throws -> UsagePanelState.Account {

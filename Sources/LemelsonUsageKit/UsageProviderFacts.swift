@@ -20,6 +20,131 @@ public enum UsageLimitResetUrgency {
     }
 }
 
+/// Top-level expiry alerts for the macOS menu bar spend item and the provider switcher tabs:
+///   • Menu bar: < 48h shows a red dot beside `$N`; < 12h adds a red countdown (`↺11h`, `↺45m`).
+///   • Provider tabs (B4): < 48h tints the tab's icon & title red + corner dot; < 24h adds a red wash.
+public enum UsageResetBannerAlert {
+    public static let menuBarDotSeconds: TimeInterval = 48 * 3600
+    public static let menuBarTimerSeconds: TimeInterval = 12 * 3600
+    public static let tabTextAlertSeconds: TimeInterval = 48 * 3600
+    public static let tabZoneAlertSeconds: TimeInterval = 24 * 3600
+
+    public enum MenuBarState: Sendable, Equatable {
+        case none
+        case dot
+        case dotAndTimer(String)
+    }
+
+    public struct ExpiringCredit: Sendable, Equatable {
+        public let provider: String
+        public let accountName: String
+        public let expiresAt: Date
+        public let remaining: TimeInterval
+
+        public init(provider: String, accountName: String, expiresAt: Date, remaining: TimeInterval) {
+            self.provider = provider
+            self.accountName = accountName
+            self.expiresAt = expiresAt
+            self.remaining = remaining
+        }
+    }
+
+    /// Compact countdown for the menu bar when < 12h remain: "11h", "2h", "45m", "1m".
+    public static func compactTimer(remaining: TimeInterval) -> String {
+        let minutes = max(1, Int((remaining / 60).rounded(.up)))
+        if minutes < 60 {
+            return "\(minutes)m"
+        }
+        let hours = max(1, Int((remaining / 3600).rounded(.down)))
+        return "\(hours)h"
+    }
+
+    public static func menuBarState(soonestRemaining: TimeInterval?) -> MenuBarState {
+        guard let remaining = soonestRemaining, remaining.isFinite, remaining > 0 else { return .none }
+        if remaining < self.menuBarTimerSeconds {
+            return .dotAndTimer(self.compactTimer(remaining: remaining))
+        }
+        if remaining < self.menuBarDotSeconds {
+            return .dot
+        }
+        return .none
+    }
+
+    public static func tabUrgency(soonestRemaining: TimeInterval?) -> UsageLimitCardFact.Urgency {
+        guard let remaining = soonestRemaining, remaining.isFinite, remaining > 0 else { return .normal }
+        if remaining < self.tabZoneAlertSeconds { return .zoneAlert }
+        if remaining < self.tabTextAlertSeconds { return .textAlert }
+        return .normal
+    }
+
+    /// All Claude and Codex reset credits expiring within `horizon`, soonest first.
+    /// Merges live CodexBar readings into `state.codex` the same way `UsageCodexPage` does.
+    public static func expiringCredits(
+        state: UsagePanelState?,
+        codexLive: [String: UsageCodexLive] = [:],
+        showsClaude: Bool = true,
+        showsCodex: Bool = true,
+        now: Date,
+        within horizon: TimeInterval = menuBarDotSeconds) -> [ExpiringCredit]
+    {
+        let nowTs = now.timeIntervalSince1970
+        var results: [ExpiringCredit] = []
+
+        if showsClaude, let state {
+            for account in state.accounts {
+                for credit in UsageClaudeFacts.availableCredits(for: account, now: now) {
+                    guard let ts = credit.expiresAt else { continue }
+                    let remaining = ts - nowTs
+                    if remaining > 0, remaining < horizon {
+                        results.append(ExpiringCredit(
+                            provider: "Claude",
+                            accountName: account.displayName,
+                            expiresAt: Date(timeIntervalSince1970: ts),
+                            remaining: remaining))
+                    }
+                }
+            }
+        }
+
+        if showsCodex {
+            if let codex = state?.codex {
+                let entries = UsageCodexPage.entries(of: codex, live: codexLive)
+                for entry in entries {
+                    guard let resets = entry.credits?.resetCredits else { continue }
+                    for ts in resets.compactMap(\.self) {
+                        let remaining = ts - nowTs
+                        if remaining > 0, remaining < horizon {
+                            results.append(ExpiringCredit(
+                                provider: "Codex",
+                                accountName: entry.account.displayName,
+                                expiresAt: Date(timeIntervalSince1970: ts),
+                                remaining: remaining))
+                        }
+                    }
+                }
+            } else if !codexLive.isEmpty {
+                var seen = Set<Int>()
+                for (key, live) in codexLive.sorted(by: { $0.key < $1.key }) {
+                    guard let resets = live.resetCredits else { continue }
+                    for date in resets.compactMap(\.self) {
+                        let remaining = date.timeIntervalSince(now)
+                        let bucket = Int(date.timeIntervalSince1970.rounded())
+                        if remaining > 0, remaining < horizon, seen.insert(bucket).inserted {
+                            results.append(ExpiringCredit(
+                                provider: "Codex",
+                                accountName: key,
+                                expiresAt: date,
+                                remaining: remaining))
+                        }
+                    }
+                }
+            }
+        }
+
+        return results.sorted { $0.remaining < $1.remaining }
+    }
+}
+
 public enum UsageCodexFacts {
     /// The credits balance (when positive) and the limit reset credits, in this order; a fact without data is left out.
     ///   - creditsLeft: the credits balance CodexBar shows on its Codex card (`CreditsSnapshot.displayRemaining`);
