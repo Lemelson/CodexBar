@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -77,6 +78,7 @@ public struct UsageProviderPage {
         /// Changes when the row's height may change: the summary was rewritten, or ten minutes passed
         /// (the age of a reading changes the caption length).
         public let heightFingerprint: String
+        public var hoverView: (@MainActor () -> NSView)?
     }
 
     /// A compact row the app adds to the card after the limit rows (Codex: credits balance, limit reset
@@ -85,9 +87,22 @@ public struct UsageProviderPage {
         public let fact: UsageLimitCardFact
         public let detail: (@MainActor () -> AnyView)?
 
-        public init(fact: UsageLimitCardFact, detail: (@MainActor () -> AnyView)? = nil) {
+        public let hoverView: (@MainActor () -> NSView)?
+
+        public init(
+            fact: UsageLimitCardFact,
+            detail: (@MainActor () -> AnyView)? = nil,
+            hoverView: (@MainActor () -> NSView)? = nil)
+        {
             self.fact = fact
             self.detail = detail
+            self.hoverView = hoverView
+        }
+
+        @MainActor
+        public func hoverEntry(key: String, width: CGFloat) -> UsageHoverEntry? {
+            if let hoverView { return UsageHoverEntry(key: key, width: width, content: .view(hoverView)) }
+            return self.detail.map { UsageHoverEntry.swiftUI(key: key, width: width, $0) }
         }
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - The Codex tab: Limits · Spend · Value for every Codex account
@@ -101,6 +102,7 @@ public struct UsageCodexPage {
         showsCredits: Bool = true,
         showsResetCredits: Bool = true,
         privateNames: [String: String]? = nil,
+        resetActions: (@MainActor (UsagePanelState.Account, String) -> UsageResetActions?)? = nil,
         clock: @escaping @MainActor () -> Date = { Date() })
     {
         let spec = Self.spec
@@ -148,7 +150,8 @@ public struct UsageCodexPage {
             hasControls: Bool = false,
             inCard: Bool = false,
             fingerprint extra: String = "",
-            detail: (@MainActor () -> AnyView)? = nil)
+            detail: (@MainActor () -> AnyView)? = nil,
+            hoverView: (@MainActor () -> NSView)? = nil)
         {
             rows.append(Row(
                 id: id,
@@ -159,7 +162,8 @@ public struct UsageCodexPage {
                 separatorAfter: separatorAfter,
                 inCard: inCard,
                 heightCacheScope: scope + name,
-                heightFingerprint: fingerprint + extra))
+                heightFingerprint: fingerprint + extra,
+                hoverView: hoverView))
         }
         let prefix = spec.idPrefix + mode.rawValue + "-"
         var chartDay: (key: String, build: @MainActor () -> AnyView)?
@@ -181,7 +185,8 @@ public struct UsageCodexPage {
                 let extras = entry.error == nil
                     ? Self.facts(
                         of: entry, live: live[uuid], showsCredits: showsCredits,
-                        showsResetCredits: showsResetCredits, now: now, detailWidth: detailWidth)
+                        showsResetCredits: showsResetCredits, now: now, detailWidth: detailWidth,
+                        resetActions: { resetActions?(originals[position].account, entry.account.displayName) })
                     : []
                 let slices = (notice == nil ? windows.count : 1) + extras.count
                 var slice = 0
@@ -256,7 +261,8 @@ public struct UsageCodexPage {
                         separatorAfter: last,
                         inCard: true,
                         fingerprint: ":\(entry.account.isActive):\(extra.fact.urgency.rawValue):" + (extra.fact.caption ?? ""),
-                        detail: extra.detail)
+                        detail: extra.detail,
+                        hoverView: extra.hoverView)
                 }
             }
 
@@ -552,7 +558,8 @@ public struct UsageCodexPage {
         showsCredits: Bool,
         showsResetCredits: Bool,
         now: Date,
-        detailWidth: CGFloat) -> [UsageProviderPage.Extra]
+        detailWidth: CGFloat,
+        resetActions: () -> UsageResetActions? = { nil }) -> [UsageProviderPage.Extra]
     {
         guard let credits = entry.credits else { return [] }
         let note: String? = switch credits.note {
@@ -570,7 +577,10 @@ public struct UsageCodexPage {
             creditsNote: note,
             resetCredits: showsResetCredits && !resets.isEmpty ? resets : nil,
             now: now,
-            detailWidth: detailWidth)
+            detailWidth: detailWidth,
+            resetActions: showsResetCredits && !resets.isEmpty ? resetActions() : nil,
+            resetLedgerKey: "codex:\(entry.account.uuid.lowercased())",
+            resetMeasuredAt: live?.resetCreditsReadAt ?? credits.updatedAt ?? entry.account.lastMeasuredAt)
     }
 }
 

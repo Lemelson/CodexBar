@@ -44,6 +44,12 @@ public struct UsageHoverEntry {
     }
 }
 
+@MainActor
+protocol UsageHoverActivatable: AnyObject {
+    var keepsHoverContentDuringRefresh: Bool { get }
+    func setHoverActive(_ active: Bool)
+}
+
 /// Clicks reach the panel while another app is active and the panel is not key: without this a first
 /// click would only be taken as "focus this window".
 private final class UsageHoverHostingView: NSHostingView<AnyView> {
@@ -228,7 +234,7 @@ public final class UsageHoverPanelController: NSObject {
     /// Renders the detail views one by one while the menu is open, so hovering never waits for SwiftUI.
     private func scheduleWarmup() {
         guard self.menuOpen, self.warmTimer == nil else { return }
-        guard self.order.contains(where: { self.slots[$0] == nil || self.stale.contains($0) }) else { return }
+        guard self.order.contains(where: self.needsWarmup) else { return }
         // A common-modes timer: main-actor tasks do not run while an NSMenu tracks the pointer.
         let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -239,9 +245,15 @@ public final class UsageHoverPanelController: NSObject {
         self.warmTimer = timer
     }
 
+    private func needsWarmup(_ key: String) -> Bool {
+        guard let slot = self.slots[key] else { return true }
+        let isBusy = self.visibleKey == key
+            && (slot.content as? UsageHoverActivatable)?.keepsHoverContentDuringRefresh == true
+        return self.stale.contains(key) && !isBusy
+    }
+
     private func warmNext() {
-        guard self.menuOpen,
-              let key = self.order.first(where: { self.slots[$0] == nil || self.stale.contains($0) })
+        guard self.menuOpen, let key = self.order.first(where: self.needsWarmup)
         else {
             self.warmTimer?.invalidate()
             self.warmTimer = nil
@@ -256,7 +268,7 @@ public final class UsageHoverPanelController: NSObject {
         self.ensureWindow()
         let slot: Slot
         if let existing = self.slots[key] {
-            guard self.stale.contains(key) else { return existing }
+            guard self.needsWarmup(key) else { return existing }
             slot = existing
         } else {
             slot = Slot()
@@ -288,6 +300,10 @@ public final class UsageHoverPanelController: NSObject {
         case let .view(build):
             let view = build()
             if slot.content !== view {
+                if let interactive = slot.content as? UsageHoverActivatable {
+                    interactive.setHoverActive(false)
+                    if self.currentKey == key { self.pressedView = nil }
+                }
                 slot.content?.removeFromSuperview()
                 if let observer = slot.frameObserver {
                     NotificationCenter.default.removeObserver(observer)
@@ -295,6 +311,7 @@ public final class UsageHoverPanelController: NSObject {
                 }
                 slot.view.addSubview(view)
                 slot.content = view
+                (view as? UsageHoverActivatable)?.setHoverActive(slot.view.isActive && self.isVisible)
                 // Some views change their own height later (an expanded list); the panel follows.
                 view.postsFrameChangedNotifications = true
                 slot.frameObserver = NotificationCenter.default.addObserver(
@@ -314,6 +331,7 @@ public final class UsageHoverPanelController: NSObject {
 
     private func removeSlot(_ key: String) {
         guard let slot = self.slots.removeValue(forKey: key) else { return }
+        (slot.content as? UsageHoverActivatable)?.setHoverActive(false)
         if let observer = slot.frameObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -385,14 +403,18 @@ public final class UsageHoverPanelController: NSObject {
         }
         self.updateFillets()
 
-        if previousKey != key, !self.hoveredAreas.isEmpty {
-            self.dispatchHover(nil)
+        if previousKey != key {
+            self.pressedView = nil
+            self.pressedSegment = nil
+            if !self.hoveredAreas.isEmpty { self.dispatchHover(nil) }
         }
         for (other, otherSlot) in self.slots where other != key {
             otherSlot.view.isActive = false
+            (otherSlot.content as? UsageHoverActivatable)?.setHoverActive(false)
             self.fade(otherSlot.view, to: 0, duration: wasVisible ? style.fadeDuration : 0)
         }
         slot.view.isActive = true
+        (slot.content as? UsageHoverActivatable)?.setHoverActive(true)
         self.fade(slot.view, to: 1, duration: wasVisible ? style.fadeDuration : 0)
 
         self.alphaTarget = 1
@@ -462,6 +484,11 @@ public final class UsageHoverPanelController: NSObject {
         self.pressInside = false
         guard self.isVisible || self.alpha > 0 else { return }
         self.alphaTarget = 0
+        self.pressedView = nil
+        self.pressedSegment = nil
+        if let key = self.currentKey {
+            (self.slots[key]?.content as? UsageHoverActivatable)?.setHoverActive(false)
+        }
         self.trace?("panel hide animated=\(animated)")
         if !animated || UsageHoverStyle.current == .instant {
             self.alpha = 0
@@ -736,6 +763,7 @@ public final class UsageHoverPanelController: NSObject {
     /// internal views are skipped: their clicks go through the hosting view.
     private static func control(in view: NSView, at point: NSPoint) -> NSView? {
         for sub in view.subviews.reversed() where !sub.isHidden && sub.alphaValue > 0 {
+            if let slot = sub as? UsageHoverSlotView, !slot.isActive { continue }
             guard sub.convert(sub.bounds, to: nil).contains(point) else { continue }
             if let deeper = self.control(in: sub, at: point) {
                 return deeper

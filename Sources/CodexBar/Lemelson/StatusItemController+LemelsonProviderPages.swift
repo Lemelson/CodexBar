@@ -330,7 +330,8 @@ extension StatusItemController {
                 live: page.liveByAccount,
                 showsCredits: self.settings.showOptionalCreditsAndExtraUsage && !hidden.contains(.credits),
                 showsResetCredits: !hidden.contains(.codexResetCredits),
-                privateNames: hidesPersonalInfo ? self.lemelsonCodexPrivateNames() : nil)
+                privateNames: hidesPersonalInfo ? self.lemelsonCodexPrivateNames() : nil,
+                resetActions: { self.lemelsonCodexResetActions(for: $0, name: $1) })
             else { return nil }
             rows = built.rows
             lineRows = built.lineRows
@@ -376,9 +377,12 @@ extension StatusItemController {
                 // As the Claude limit rows: the detail panel shows the window's chart at once and morphs
                 // between the two rows; the empty click handler keeps the row highlightable. A card row draws
                 // its own chevron and highlight.
-                self.lemelsonRegisterDetail(.swiftUI(key: row.id, width: detailWidth) {
-                    detail()
-                })
+                let entry = if let view = row.hoverView {
+                    UsageHoverEntry(key: row.id, width: detailWidth, content: .view(view))
+                } else {
+                    UsageHoverEntry.swiftUI(key: row.id, width: detailWidth, detail)
+                }
+                self.lemelsonRegisterDetail(entry)
                 menu.addItem(self.makeMenuCardItem(
                     LemelsonHighlightBridge(content: row.view, showsChevron: !row.inCard),
                     id: row.id,

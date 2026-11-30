@@ -376,11 +376,21 @@ struct CodexWorkspaceRemainingBalanceResponse: Decodable, Sendable {
     }
 }
 
+public enum CodexResetRedemptionError: Error, Sendable, Equatable {
+    case invalidCredentials
+    case invalidEndpoint
+    case inventoryUnavailable
+    case noCredit
+    case rejected(Int)
+    case unconfirmed
+}
+
 public enum CodexOAuthUsageFetcher {
     private static let defaultChatGPTBaseURL = "https://chatgpt.com/backend-api/"
     private static let chatGPTUsagePath = "/wham/usage"
     private static let codexUsagePath = "/api/codex/usage"
-    private static let rateLimitResetCreditsPath = "/wham/rate-limit-reset-credits"
+    private static let chatGPTRateLimitResetCreditsPath = "/wham/rate-limit-reset-credits"
+    private static let codexRateLimitResetCreditsPath = "/api/codex/rate-limit-reset-credits"
     private static let spendControlsMonthlyUsagePathSuffix = "/spend-controls/current-user/monthly-usage"
     private static let workspaceRemainingBalancePathSuffix = "/remaining_balance"
 
@@ -529,35 +539,121 @@ public enum CodexOAuthUsageFetcher {
         session transport: any ProviderHTTPTransport) async throws
         -> CodexRateLimitResetCreditsSnapshot
     {
-        var request = URLRequest(
-            url: Self.resolveRateLimitResetCreditsURL(env: env),
-            cachePolicy: .reloadIgnoringLocalCacheData,
-            timeoutInterval: timeout)
+        guard let url = self.resolveRateLimitResetCreditsURL(env: env) else {
+            throw CodexOAuthFetchError.invalidResponse
+        }
+        let request = Self.resetCreditsRequest(
+            url: url, accessToken: accessToken, accountId: accountId, timeout: timeout)
+        let data = try await CodexAuthenticatedHTTPTransport.perform(request: request, transport: transport)
+        let payload = try Self.decodeResetCredits(data)
+        return payload.snapshot(at: Date())
+    }
+
+    public static func redeemRateLimitResetCredit(
+        accessToken: String,
+        accountId: String?,
+        env: [String: String]) async throws
+    {
+        guard !TestProcessSafety.isRunning else { throw CodexResetRedemptionError.invalidCredentials }
+        let configuration = CodexAuthenticatedHTTPTransport.makeConfiguration()
+        configuration.timeoutIntervalForResource = 18
+        let session = URLSession(configuration: configuration, delegate: ResetRedirectGuard(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        try await Self.redeemRateLimitResetCredit(
+            accessToken: accessToken, accountId: accountId, env: env, session: ProviderHTTPClient(session: session))
+    }
+
+    public static func redeemRateLimitResetCredit(
+        accessToken: String,
+        accountId: String?,
+        env: [String: String],
+        configContents: String? = nil,
+        session transport: any ProviderHTTPTransport) async throws
+    {
+        guard !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CodexResetRedemptionError.invalidCredentials
+        }
+        guard let url = self.resolveRateLimitResetCreditsURL(env: env, configContents: configContents),
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil
+        else { throw CodexResetRedemptionError.invalidEndpoint }
+        let inventoryRequest = Self.resetCreditsRequest(
+            url: url, accessToken: accessToken, accountId: accountId, timeout: 15)
+        guard let inventory = try? await transport.response(for: inventoryRequest) else {
+            throw CodexResetRedemptionError.inventoryUnavailable
+        }
+        guard (200..<300).contains(inventory.statusCode) else {
+            throw CodexResetRedemptionError.rejected(inventory.statusCode)
+        }
+        guard let payload = try? Self.decodeResetCredits(inventory.data) else {
+            throw CodexResetRedemptionError.inventoryUnavailable
+        }
+        let now = Date()
+        let credit = payload.snapshot(at: now).availableInventory(at: now).credits.first
+        guard let credit, let rawCredit = payload.credits.first(where: { $0.model.id == credit.id }),
+              !rawCredit.id.isEmpty
+        else { throw CodexResetRedemptionError.noCredit }
+
+        var redeem = Self.resetCreditsRequest(
+            url: url.appendingPathComponent("consume"), accessToken: accessToken, accountId: accountId, timeout: 15)
+        redeem.httpMethod = "POST"
+        redeem.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        redeem.httpBody = try JSONEncoder().encode(RedeemRequest(creditID: rawCredit.id))
+        try Task.checkCancellation()
+        // A lost POST response has an unknown outcome. Keep its body out of errors and never retry.
+        guard let response = try? await transport.response(for: redeem) else {
+            throw CodexResetRedemptionError.unconfirmed
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw response.statusCode >= 500
+                ? CodexResetRedemptionError.unconfirmed : CodexResetRedemptionError.rejected(response.statusCode)
+        }
+    }
+
+    private static func resetCreditsRequest(
+        url: URL, accessToken: String, accountId: String?, timeout: TimeInterval) -> URLRequest
+    {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("codex-1", forHTTPHeaderField: "OpenAI-Beta")
         request.setValue("Codex Desktop", forHTTPHeaderField: "originator")
-
         if let accountId, !accountId.isEmpty {
             request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-ID")
         }
+        return request
+    }
 
-        let data = try await CodexAuthenticatedHTTPTransport.perform(request: request, transport: transport)
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .custom(Self.decodeISO8601Date)
-            let payload = try decoder.decode(RateLimitResetCreditsResponse.self, from: data)
-            guard payload.availableCount >= 0 else {
-                throw CodexOAuthFetchError.invalidResponse
-            }
-            return CodexRateLimitResetCreditsSnapshot(
-                credits: payload.credits.map(\.model),
-                availableCount: payload.availableCount,
-                updatedAt: Date())
-        } catch {
-            throw CodexOAuthFetchError.invalidResponse
+    private static func decodeResetCredits(_ data: Data) throws -> RateLimitResetCreditsResponse {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom(Self.decodeISO8601Date)
+        guard let payload = try? decoder.decode(RateLimitResetCreditsResponse.self, from: data),
+              payload.availableCount >= 0
+        else { throw CodexOAuthFetchError.invalidResponse }
+        return payload
+    }
+
+    private struct RedeemRequest: Encodable {
+        let creditID: String
+        let requestID = UUID().uuidString.lowercased()
+
+        enum CodingKeys: String, CodingKey {
+            case creditID = "credit_id"
+            case requestID = "redeem_request_id"
+        }
+    }
+
+    private final class ResetRedirectGuard: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _: URLSession,
+            task _: URLSessionTask,
+            willPerformHTTPRedirection _: HTTPURLResponse,
+            newRequest _: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void)
+        {
+            completionHandler(nil)
         }
     }
 
@@ -577,15 +673,15 @@ public enum CodexOAuthUsageFetcher {
         return URL(string: full) ?? URL(string: Self.defaultChatGPTBaseURL + Self.chatGPTUsagePath)!
     }
 
-    private static func resolveRateLimitResetCreditsURL(env: [String: String]) -> URL {
-        self.resolveRateLimitResetCreditsURL(env: env, configContents: nil)
-    }
-
-    private static func resolveRateLimitResetCreditsURL(env: [String: String], configContents: String?) -> URL {
+    private static func resolveRateLimitResetCreditsURL(
+        env: [String: String],
+        configContents: String? = nil) -> URL?
+    {
         let baseURL = self.resolveChatGPTBaseURL(env: env, configContents: configContents)
         let normalized = self.normalizeChatGPTBaseURL(baseURL)
-        let full = normalized + Self.rateLimitResetCreditsPath
-        return URL(string: full) ?? URL(string: Self.defaultChatGPTBaseURL + Self.rateLimitResetCreditsPath)!
+        let path = normalized.contains("/backend-api")
+            ? Self.chatGPTRateLimitResetCreditsPath : Self.codexRateLimitResetCreditsPath
+        return URL(string: normalized + path)
     }
 
     private static func resolveSpendControlsMonthlyUsageURL(env: [String: String], accountId: String) -> URL? {
@@ -687,6 +783,11 @@ public enum CodexOAuthUsageFetcher {
         let credits: [RateLimitResetCreditResponse]
         let availableCount: Int
 
+        func snapshot(at now: Date) -> CodexRateLimitResetCreditsSnapshot {
+            CodexRateLimitResetCreditsSnapshot(
+                credits: self.credits.map(\.model), availableCount: self.availableCount, updatedAt: now)
+        }
+
         private enum CodingKeys: String, CodingKey {
             case credits
             case availableCount = "available_count"
@@ -782,7 +883,7 @@ extension CodexOAuthUsageFetcher {
 
     static func _resolveRateLimitResetCreditsURLForTesting(
         env: [String: String] = [:],
-        configContents: String? = nil) -> URL
+        configContents: String? = nil) -> URL?
     {
         self.resolveRateLimitResetCreditsURL(env: env, configContents: configContents)
     }

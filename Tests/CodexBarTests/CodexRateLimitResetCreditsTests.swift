@@ -10,7 +10,7 @@ struct CodexRateLimitResetCreditsTests {
     func `resolves URL from chat GPT config`() {
         let config = "chatgpt_base_url = \"https://chatgpt.com/backend-api/\"\n"
         let url = CodexOAuthUsageFetcher._resolveRateLimitResetCreditsURLForTesting(configContents: config)
-        #expect(url.absoluteString == "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")
+        #expect(url?.absoluteString == "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")
     }
 
     @Test

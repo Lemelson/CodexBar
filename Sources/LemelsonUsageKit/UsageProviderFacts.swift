@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Codex-only facts the Codex page shows inside its card, after the limit rows (`UsageProviderPage(extras:)`).
@@ -159,7 +160,10 @@ public enum UsageCodexFacts {
         creditsNote: String? = nil,
         resetCredits: [Date?]?,
         now: Date,
-        detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth) -> [UsageProviderPage.Extra]
+        detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth,
+        resetActions: UsageResetActions? = nil,
+        resetLedgerKey: String? = nil,
+        resetMeasuredAt: Double? = nil) -> [UsageProviderPage.Extra]
     {
         var extras: [UsageProviderPage.Extra] = []
         if let creditsLeft, creditsLeft.isFinite, creditsLeft > 0 {
@@ -196,7 +200,7 @@ public enum UsageCodexFacts {
             let next = expirations.min()
             let soonestRemaining = next.map { $0.timeIntervalSince(now) }
             let urgency = UsageLimitResetUrgency.forRemaining(soonestRemaining)
-            let caption: String = if let next, let remaining = soonestRemaining {
+            let caption: String = if let remaining = soonestRemaining {
                 {
                     let hasDistinct = Set(expirations.map { Int($0.timeIntervalSince1970.rounded()) }).count > 1
                         || expirations.count < resetCredits.count
@@ -225,6 +229,18 @@ public enum UsageCodexFacts {
                     value: value,
                     urgency: lineUrgency)
             }
+            var detail = UsageLimitCardFactDetail(
+                title: "Limit reset credits",
+                text: "Each one resets a Codex usage limit once. Unused ones expire.",
+                lines: lines,
+                width: detailWidth)
+            detail.resetSection = resetActions.map {
+                UsageResetActionSection(
+                    kinds: [.codex],
+                    actions: $0,
+                    ledgerKey: resetLedgerKey,
+                    measuredAt: resetMeasuredAt)
+            }
             extras.append(.init(
                 fact: UsageLimitCardFact(
                     id: "reset-credits",
@@ -233,13 +249,7 @@ public enum UsageCodexFacts {
                     value: "\(resetCredits.count) available",
                     caption: caption,
                     urgency: urgency),
-                detail: {
-                    AnyView(UsageLimitCardFactDetail(
-                        title: "Limit reset credits",
-                        text: "Each one resets a Codex usage limit once. Unused ones expire.",
-                        lines: lines,
-                        width: detailWidth))
-                }))
+                resetDetail: detail))
         }
         return extras
     }
@@ -316,7 +326,8 @@ public enum UsageClaudeFacts {
         for account: UsagePanelState.Account,
         now: Date,
         showsResetCredits: Bool = true,
-        detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth) -> [UsageProviderPage.Extra]
+        detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth,
+        resetActions: UsageResetActions? = nil) -> [UsageProviderPage.Extra]
     {
         guard showsResetCredits else { return [] }
         let available = self.availableCredits(for: account, now: now)
@@ -366,6 +377,19 @@ public enum UsageClaudeFacts {
                 urgency: lineUrgency)
         }
 
+        var detail = UsageLimitCardFactDetail(
+            title: "Limit reset credits",
+            text: "Each one resets a Claude usage limit once. Unused ones expire.",
+            lines: lines,
+            width: detailWidth)
+        let kinds = UsageResetKind.allCases.filter { $0 != .codex && counts[$0.rawValue] != nil }
+        detail.resetSection = resetActions.map {
+            UsageResetActionSection(
+                kinds: kinds,
+                actions: kinds.isEmpty ? .unavailable("This reset type is unavailable") : $0,
+                ledgerKey: "claude:\(account.uuid.lowercased())",
+                measuredAt: account.resetCredits?.measuredAt ?? account.lastMeasuredAt)
+        }
         return [
             .init(
                 fact: UsageLimitCardFact(
@@ -375,13 +399,7 @@ public enum UsageClaudeFacts {
                     value: "\(available.count) available",
                     caption: caption,
                     urgency: urgency),
-                detail: {
-                    AnyView(UsageLimitCardFactDetail(
-                        title: "Limit reset credits",
-                        text: "Each one resets a Claude usage limit once. Unused ones expire.",
-                        lines: lines,
-                        width: detailWidth))
-                }),
+                resetDetail: detail),
         ]
     }
 
@@ -416,6 +434,8 @@ public struct UsageLimitCardFactDetail: View {
     /// When set, labels align left inside a fixed column (key-value tables); nil keeps compact right-aligned index labels.
     let labelWidth: CGFloat?
     let width: CGFloat
+    var resetSection: UsageResetActionSection?
+    var resetContent: UsageResetActionView?
 
     public init(
         title: String,
@@ -460,9 +480,25 @@ public struct UsageLimitCardFactDetail: View {
                     .font(.system(size: 11))
                 }
             }
+            if let resetContent {
+                resetContent
+            } else if let resetSection {
+                UsageResetActionView(section: resetSection)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(width: self.width, alignment: .leading)
+    }
+}
+
+extension UsageProviderPage.Extra {
+    @MainActor
+    fileprivate init(fact: UsageLimitCardFact, resetDetail: UsageLimitCardFactDetail) {
+        var hoverView: (@MainActor () -> NSView)?
+        if resetDetail.resetSection != nil {
+            hoverView = { UsageResetFactHostingView(rootView: resetDetail) }
+        }
+        self.init(fact: fact, detail: { AnyView(resetDetail) }, hoverView: hoverView)
     }
 }

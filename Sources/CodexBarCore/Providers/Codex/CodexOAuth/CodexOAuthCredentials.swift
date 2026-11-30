@@ -48,6 +48,10 @@ public struct CodexOAuthCredentials: Equatable, Sendable {
         self.isAPIKey = isAPIKey
     }
 
+    public var nativeOwnerEmail: String? {
+        CodexNativeCredentialOwnerIdentity.normalizedEmail(fromIDToken: self.idToken)
+    }
+
     public var needsRefresh: Bool {
         if self.isAPIKey {
             return false

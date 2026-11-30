@@ -37,6 +37,7 @@ import SwiftUI
 // parts, refresh mode) from what it has. --manual-age 30 moves the last reading of manually read accounts
 // 30 hours back, windows and all.
 // --account picks whose detail panels are drawn: position in the Limits list, 0 is the active account.
+// --only reset-credits draws the Codex and Claude hover panels with synthetic credit inventories.
 // --warm applies a warm tint, as on a Night Shift screen: shows whether colors blend together.
 //
 // Prompt cache: --only cache draws the Claude Code cache row among stand-ins for the menu's own rows (Status
@@ -194,6 +195,9 @@ struct PreviewRoot: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
+            if self.only == "reset-credits" {
+                ResetCreditsPreview(now: self.now, width: self.panelWidth)
+            }
             if let state = self.state {
                 if self.shows("limits") {
                     self.card(width: self.menuWidth) { self.limits(state) }
@@ -735,7 +739,7 @@ if let name = argument(after: "--overview-fixture") {
     stateURL = copy
     FileHandle.standardError.write(Data("overview timeline: fixture \(name)\n".utf8))
 }
-var state = UsagePanelStore.load(from: stateURL)
+var state = only == "reset-credits" ? nil : UsagePanelStore.load(from: stateURL)
 if only == "cache" || argument(after: "--claude-cache") != nil {
     let name = argument(after: "--claude-cache") ?? (state?.cache == nil ? "full" : "real")
     guard CacheFixture.names.contains(name) else {
@@ -761,7 +765,7 @@ if let name = argument(after: "--drift-fixture") {
 let wantsAntigravity = only?.hasPrefix("antigravity") == true || only == "pages"
 let wantsCodex = only?.hasPrefix("codex") == true || only == "pages"
 
-if state == nil, !wantsAntigravity, !wantsCodex {
+if state == nil, !wantsAntigravity, !wantsCodex, only != "reset-credits" {
     FileHandle.standardError.write(Data("cannot read summary: \(stateURL.path)\n".utf8))
     exit(1)
 }

@@ -279,16 +279,24 @@ enum LemelsonCollectorRunner {
 
     /// Terminates an overdue collector. No thread waits for the process in the meantime.
     static func run(python: String, tick: String, switchRefresh: Bool = false) async -> Outcome {
+        await self.run(
+            python: python,
+            tick: tick,
+            arguments: [switchRefresh ? "--switch" : "--refresh"],
+            timeout: switchRefresh ? 65 : 45)
+    }
+
+    static func run(python: String, tick: String, arguments: [String], timeout: TimeInterval) async -> Outcome {
         let box = Box()
         box.process.executableURL = URL(fileURLWithPath: python)
-        box.process.arguments = [tick, switchRefresh ? "--switch" : "--refresh"]
+        box.process.arguments = [tick] + arguments
         box.process.standardOutput = FileHandle.nullDevice
         box.process.standardError = FileHandle.nullDevice
         return await withCheckedContinuation { continuation in
             box.process.terminationHandler = { process in
                 let outcome: Outcome = switch (process.terminationReason, process.terminationStatus) {
                 case (.exit, 0): .completed
-                case (.exit, 75): .busy
+                case (.exit, 75), (.exit, 3): .busy
                 default: .failed
                 }
                 continuation.resume(returning: outcome)
@@ -300,7 +308,7 @@ enum LemelsonCollectorRunner {
                 continuation.resume(returning: .failed)
                 return
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (switchRefresh ? 65 : 45)) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                 if box.process.isRunning {
                     box.process.terminate()
                 }
@@ -582,7 +590,12 @@ extension StatusItemController {
                 for: account,
                 now: now,
                 showsResetCredits: showsResetCredits,
-                detailWidth: panelWidth)
+                detailWidth: panelWidth,
+                resetActions: showsResetCredits && !UsageClaudeFacts.availableCredits(for: account, now: now).isEmpty
+                    ? self.lemelsonClaudeResetActions(
+                        for: account, state: state,
+                        displayName: self.settings.hidePersonalInfo ? "Account \(index + 1)" : account.name)
+                    : nil)
             let hasBody = !windows.isEmpty || !extras.isEmpty
             menu.addItem(self.makeMenuCardItem(
                 UsageLimitCardHeader(account: account, style: style, now: now, width: width, hasLimits: hasBody),
@@ -620,11 +633,9 @@ extension StatusItemController {
                     onClick: {}))
             }
             for (extraIndex, extra) in extras.enumerated() {
-                let id = "lemelsonFact-\(index)-\(extra.fact.id)"
-                if let detail = extra.detail {
-                    self.lemelsonRegisterDetail(.swiftUI(key: id, width: panelWidth) {
-                        detail()
-                    })
+                let id = "lemelsonFact-\(account.uuid)-\(extra.fact.id)"
+                if let entry = extra.hoverEntry(key: id, width: panelWidth) {
+                    self.lemelsonRegisterDetail(entry)
                 }
                 menu.addItem(self.makeMenuCardItem(
                     LemelsonHighlightBridge(content: UsageLimitCardFactRow(
