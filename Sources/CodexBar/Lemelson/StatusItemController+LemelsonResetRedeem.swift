@@ -207,27 +207,30 @@ private enum LemelsonClaudeResetProcess {
 }
 
 extension StatusItemController {
-    func lemelsonCodexResetActions(for summary: UsagePanelState.Account, name: String) -> UsageResetActions {
+    func lemelsonCodexResetScope(for account: CodexVisibleAccount) -> LemelsonCodexResetScope? {
         let snapshot = self.settings.codexAccountReconciliationSnapshot
-        let accounts = self.store.codexVisibleAccountProjectionWithCurrentManagedAuth().visibleAccounts
-        guard let account = LemelsonCodexResetScope.account(
-            for: summary.uuid, ownerEmail: summary.name, in: accounts)
-        else {
-            return .unavailable("Sign in to this account to reset")
-        }
         let path = switch account.selectionSource {
         case .liveSystem: snapshot.liveSystemAccount?.codexHomePath
         case let .managedAccount(id): snapshot.storedAccounts.first { $0.id == id }?.managedHomePath
         case let .profileHome(path): snapshot.configuredProfileHomePath(path: path)
         }
-        guard let home = CodexHomeScope.normalizedHomePath(path) else {
-            return .unavailable("Sign in to this account to reset")
-        }
-        let scope = LemelsonCodexResetScope(account: account, home: home)
-        guard scope.credentials() != nil else { return .unavailable("Sign in to this account to reset") }
+        guard let home = CodexHomeScope.normalizedHomePath(path) else { return nil }
+        return LemelsonCodexResetScope(account: account, home: home)
+    }
+
+    func lemelsonCodexResetActions(for summary: UsagePanelState.Account, name: String) -> UsageResetActions {
+        let accounts = self.store.codexVisibleAccountProjectionWithCurrentManagedAuth().visibleAccounts
+        guard let account = LemelsonCodexResetScope.account(
+            for: summary.uuid, ownerEmail: summary.name, in: accounts),
+            let scope = self.lemelsonCodexResetScope(for: account), scope.credentials() != nil
+        else { return .unavailable("Sign in to this account to reset") }
         let accountID = account.id
-        return .available(account: name, redeem: { kind in
+        return .available(account: name, redeem: { @MainActor [weak self] kind in
             guard kind == .codex else { return .failure("Wrong reset type") }
+            guard let self, self.resetReminders.beginManual(account) else {
+                return .failure("A reset is already in progress")
+            }
+            defer { self.resetReminders.endManual(account) }
             return await scope.redeem()
         }, onCompletion: { [weak self] outcome in
             guard outcome == .success || outcome == .unconfirmed else { return }

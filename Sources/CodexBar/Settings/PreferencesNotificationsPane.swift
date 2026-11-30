@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct NotificationsPane: View {
     @Bindable var settings: SettingsStore
+    @AppStorage(LemelsonResetReminders.enabledKey) private var resetRemindersEnabled = false
 
     var body: some View {
         Form {
@@ -41,6 +42,13 @@ struct NotificationsPane: View {
                     SettingsRowLabel(
                         L("codex_reset_credit_expiry_notifications_title"),
                         subtitle: L("codex_reset_credit_expiry_notifications_subtitle"))
+                }
+
+                Toggle(isOn: self.$resetRemindersEnabled) {
+                    SettingsRowLabel(
+                        "Reset credit reminders and Codex auto-reset",
+                        subtitle: "Reminders start an hour before expiry. Codex auto-applies a single available " +
+                            "credit in the last five minutes unless you cancel. Claude resets open Usage settings.")
                 }
 
                 Toggle(isOn: self.$settings.upcomingResetNotificationsEnabled) {

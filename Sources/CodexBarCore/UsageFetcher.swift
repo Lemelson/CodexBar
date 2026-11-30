@@ -1081,6 +1081,23 @@ private final class CodexRPCClient: @unchecked Sendable {
         return try self.decodeResult(from: message)
     }
 
+    func fetchResetInventory() async throws -> CodexRPCResetInventory {
+        let message = try await self.request(method: "account/rateLimits/read")
+        return try self.decodeResult(from: message)
+    }
+
+    func consumeResetCredit(id: String, idempotencyKey: UUID) async throws -> CodexExactResetOutcome {
+        struct Response: Decodable {
+            let outcome: CodexExactResetOutcome
+        }
+        let message = try await self.request(
+            method: "account/rateLimitResetCredit/consume",
+            params: ["creditId": id, "idempotencyKey": idempotencyKey.uuidString],
+            timeout: 12)
+        let response: Response = try self.decodeResult(from: message)
+        return response.outcome
+    }
+
     func shutdown() {
         Self.log.debug("Codex RPC stopping")
         RPCChildProcessTeardown.terminate(process: self.process, stdin: self.stdin)
@@ -1216,6 +1233,41 @@ public struct UsageFetcher: Sendable {
             throw UsageError.noRateLimitsFound
         }
         return usage
+    }
+
+    /// Uses the native Codex login in the supplied CODEX_HOME and only consumes the selected credit.
+    /// A failed or ambiguous request must not be retried with another ID.
+    public func consumeExactResetCredit(
+        _ expected: CodexExactResetCredit,
+        email: String,
+        workspaceID: String,
+        idempotencyKey: UUID,
+        maySubmit: @MainActor @Sendable () -> Bool) async throws -> CodexExactResetOutcome?
+    {
+        guard !TestProcessSafety.isRunning, expected.expiresAt > Date() else { return nil }
+        let overrides = [
+            "-c", #"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
+            "-c", #"cli_auth_credentials_store="file""#,
+        ]
+        let rpc = try CodexRPCClient(
+            arguments: overrides + self.codexArguments,
+            environment: self.environment,
+            initializeTimeoutSeconds: self.initializeTimeoutSeconds,
+            requestTimeoutSeconds: self.requestTimeoutSeconds,
+            resolveExecutable: self.codexExecutableResolver)
+        defer { rpc.shutdown() }
+        try await rpc.initialize(clientName: "codexbar", clientVersion: "0.5.4")
+        let account = try await rpc.fetchAccount()
+        guard case let .chatgpt(actualEmail, _)? = account.account,
+              actualEmail.caseInsensitiveCompare(email) == .orderedSame
+        else { return nil }
+        let inventory = try await rpc.fetchResetInventory()
+        guard let creditID = inventory.matchingCreditID(expected, workspaceID: workspaceID, now: Date()),
+              await maySubmit(),
+              expected.expiresAt > Date()
+        else { return nil }
+        try Task.checkCancellation()
+        return try await rpc.consumeResetCredit(id: creditID, idempotencyKey: idempotencyKey)
     }
 
     public func loadLatestCLIAccountSnapshot() async throws -> CodexCLIAccountSnapshot {

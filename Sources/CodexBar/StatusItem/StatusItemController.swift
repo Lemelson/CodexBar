@@ -227,6 +227,8 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
     var brandIcon: @MainActor (UsageProvider) -> NSImage? = { ProviderBrandIcon.image(for: $0) }
     var blinkTask: Task<Void, Never>?
     var menuBarCountdownRefreshTask: Task<Void, Never>?
+    let resetReminders = LemelsonResetReminders()
+    var resetReminderTask: Task<Void, Never>?
     var loginTask: Task<Void, Never>? {
         didSet { self.refreshMenusForLoginStateChange() }
     }
@@ -434,6 +436,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         self.wireAgentSessionUpdates()
         if !SettingsStore.isRunningTests {
             self.agentSessions.start()
+            self.startResetReminders()
         }
         self.updateVisibility()
         self.synchronizeFrontmostProviderMonitor()
@@ -939,6 +942,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         }
         self.blinkTask?.cancel()
         self.menuBarCountdownRefreshTask?.cancel()
+        self.resetReminderTask?.cancel()
         self.loginTask?.cancel()
         self.overviewSharePresentation.task?.cancel()
         self.screenChangeVisibilityTask?.cancel()
