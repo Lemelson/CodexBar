@@ -93,6 +93,129 @@ public enum UsageCodexFacts {
     }
 }
 
+// Claude-only facts shown inside a Claude account card, after its limit rows.
+// The inventory comes from the collector (`account.resetCredits`, sanitized from `cedar_ember`).
+public enum UsageClaudeFacts {
+    private static let kindOrder: [String: Int] = [
+        "full": 0,
+        "weekly": 1,
+        "fable": 2,
+        "session": 3,
+        "other": 4,
+    ]
+
+    private static let captionKinds: [(key: String, label: String)] = [
+        ("full", "full"),
+        ("weekly", "weekly"),
+        ("fable", "Fable"),
+        ("session", "session"),
+        ("other", "other"),
+    ]
+
+    /// Available Claude limit reset credits for one account, filtered to unexpired grants at `now`, soonest first.
+    public static func availableCredits(
+        for account: UsagePanelState.Account,
+        now: Date) -> [UsagePanelState.Account.ResetCredits.Credit]
+    {
+        guard let credits = account.resetCredits?.credits, !credits.isEmpty else { return [] }
+        let nowTs = now.timeIntervalSince1970
+        return credits
+            .filter { credit in
+                credit.expiresAt.map { $0 > nowTs } ?? true
+            }
+            .sorted { lhs, rhs in
+                switch (lhs.expiresAt, rhs.expiresAt) {
+                case let (lhsTs?, rhsTs?) where lhsTs != rhsTs:
+                    lhsTs < rhsTs
+                case (_?, nil):
+                    true
+                case (nil, _?):
+                    false
+                default:
+                    (self.kindOrder[lhs.kind] ?? 99) < (self.kindOrder[rhs.kind] ?? 99)
+                }
+            }
+    }
+
+    @MainActor
+    public static func extras(
+        for account: UsagePanelState.Account,
+        now: Date,
+        showsResetCredits: Bool = true,
+        detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth) -> [UsageProviderPage.Extra]
+    {
+        guard showsResetCredits else { return [] }
+        let available = self.availableCredits(for: account, now: now)
+        guard !available.isEmpty else { return [] }
+
+        let nowTs = now.timeIntervalSince1970
+        var counts: [String: Int] = [:]
+        for credit in available {
+            let key = self.kindOrder[credit.kind] != nil ? credit.kind : "other"
+            counts[key, default: 0] += 1
+        }
+        var captionParts = self.captionKinds.compactMap { entry -> String? in
+            guard let count = counts[entry.key], count > 0 else { return nil }
+            return "\(count) \(entry.label)"
+        }
+        let expirations = available.compactMap(\.expiresAt)
+        if let soonest = expirations.min() {
+            let hasDistinctExpiries = Set(expirations.map { Int($0.rounded()) }).count > 1
+                || expirations.count < available.count
+            let prefix = hasDistinctExpiries ? "next expires in" : "expires in"
+            captionParts.append("\(prefix) \(UsageFormat.duration(soonest - nowTs))")
+        } else {
+            captionParts.append("no expiry date")
+        }
+        let caption = captionParts.joined(separator: " · ")
+
+        let currentYear = Calendar.current.component(.year, from: now)
+        let lines = available.enumerated().map { index, credit in
+            let kindLabel = self.detailKindLabel(for: credit.kind)
+            let expiryText: String = if let ts = credit.expiresAt {
+                {
+                    let date = Date(timeIntervalSince1970: ts)
+                    let sameYear = Calendar.current.component(.year, from: date) == currentYear
+                    let pattern = sameYear ? "EEE MMM d, HH:mm" : "MMM d, yyyy, HH:mm"
+                    return "expires in \(UsageFormat.duration(ts - nowTs)) · \(UsageFormat.format(date, pattern))"
+                }()
+            } else {
+                "no expiry date"
+            }
+            return UsageLimitCardFactDetail.Line(
+                label: "\(index + 1).",
+                value: "\(kindLabel) · \(expiryText)")
+        }
+
+        return [
+            .init(
+                fact: UsageLimitCardFact(
+                    id: "reset-credits",
+                    symbol: "arrow.counterclockwise",
+                    title: "Limit reset credits",
+                    value: "\(available.count) available",
+                    caption: caption),
+                detail: {
+                    AnyView(UsageLimitCardFactDetail(
+                        title: "Limit reset credits",
+                        text: "Each one resets a Claude usage limit once. Unused ones expire.",
+                        lines: lines,
+                        width: detailWidth))
+                }),
+        ]
+    }
+
+    private static func detailKindLabel(for kind: String) -> String {
+        switch kind {
+        case "full": "Full"
+        case "weekly": "Weekly"
+        case "fable": "Fable"
+        case "session": "Session"
+        default: "Limit reset"
+        }
+    }
+}
+
 /// The hover detail of a card fact: a title, one sentence, and a short list.
 public struct UsageLimitCardFactDetail: View {
     public struct Line: Hashable, Sendable {

@@ -124,6 +124,54 @@ public struct UsagePanelState: Decodable, Sendable, Equatable {
         /// Set when the collector failed on this account ("error: ValueError: …"): the entry then has only its
         /// name, flags, refresh mode and cache, and the pages show one quiet line instead of numbers.
         public var error: String? = nil
+        /// Display-safe available Claude limit reset credits (from `cedar_ember`), decoded leniently.
+        var resetCreditsField: Lenient<ResetCredits>? = nil
+
+        public var resetCredits: ResetCredits? {
+            get { self.resetCreditsField?.value }
+            set { self.resetCreditsField = newValue.map { Lenient(value: $0) } }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case uuid, name, short, active, useHapp, planName, planPriceUsd, has5h
+            case sessionPctOfWeek, fableShareOfWeek, kFable, kSource, kFrom
+            case windows, rates, drift, lastPoll, lastMeasuredAt, weeks, daily
+            case usdToday, tokensToday, usd24h, tokens24h, usd7d, tokens7d, usd30d, tokens30d
+            case trackedSince, value, refresh, refreshEverySec, pausedByVpn, cache, error
+            case resetCreditsField = "resetCredits"
+        }
+
+        public struct ResetCredits: Decodable, Sendable, Equatable {
+            public struct Credit: Decodable, Sendable, Equatable {
+                /// "full", "weekly", "fable", "session", or "other".
+                public var kind: String
+                /// Expiry as Unix seconds; nil when the reset does not expire.
+                public var expiresAt: Double?
+                /// Limit buckets cleared by this grant (e.g. "five_hour", "seven_day", "seven_day_overage_included").
+                public var clears: [String]?
+                public var label: String?
+
+                public init(
+                    kind: String,
+                    expiresAt: Double? = nil,
+                    clears: [String]? = nil,
+                    label: String? = nil)
+                {
+                    self.kind = kind
+                    self.expiresAt = expiresAt
+                    self.clears = clears
+                    self.label = label
+                }
+            }
+
+            public var measuredAt: Double?
+            public var credits: [Credit]
+
+            public init(measuredAt: Double? = nil, credits: [Credit]) {
+                self.measuredAt = measuredAt
+                self.credits = credits
+            }
+        }
 
         public var id: String {
             self.uuid

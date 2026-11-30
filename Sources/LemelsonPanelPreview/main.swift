@@ -578,8 +578,13 @@ struct PreviewRoot: View {
         ForEach(state.claudeLimitAccounts) { account in
             let style = UsageLimitCardStyle(account: account, in: state)
             let windows = account.visibleWindows
+            let extras = UsageClaudeFacts.extras(for: account, now: self.now)
             UsageLimitCardHeader(
-                account: account, style: style, now: self.now, width: self.menuWidth, hasLimits: !windows.isEmpty)
+                account: account,
+                style: style,
+                now: self.now,
+                width: self.menuWidth,
+                hasLimits: !windows.isEmpty || !extras.isEmpty)
             ForEach(Array(windows.enumerated()), id: \.offset) { index, entry in
                 UsageLimitCardRow(
                     kind: entry.0,
@@ -588,8 +593,18 @@ struct PreviewRoot: View {
                     now: self.now,
                     width: self.menuWidth,
                     sessionsLeft: UsageSessionsLeft.make(for: entry.0, account: account, in: state, now: self.now),
-                    last: index == windows.count - 1,
+                    last: index == windows.count - 1 && extras.isEmpty,
                     afterHeader: index == 0)
+                    .environment(\.usageRowHighlighted, self.highlighted)
+            }
+            ForEach(Array(extras.enumerated()), id: \.offset) { index, extra in
+                UsageLimitCardFactRow(
+                    fact: extra.fact,
+                    style: style,
+                    width: self.menuWidth,
+                    last: index == extras.count - 1,
+                    hasDetail: extra.detail != nil,
+                    afterHeader: windows.isEmpty && index == 0)
                     .environment(\.usageRowHighlighted, self.highlighted)
             }
         }
@@ -638,14 +653,21 @@ struct PreviewRoot: View {
             }
         }
         if let active, let window = active.window(.week) {
-            self.card(width: self.panelWidth) {
-                UsageLimitDetailPanelView(
-                    account: active,
-                    kind: .week,
-                    window: window,
-                    now: self.now,
-                    width: self.panelWidth,
-                    sessionsLeft: UsageSessionsLeft.make(for: .week, account: active, in: state, now: self.now))
+            VStack(spacing: 18) {
+                self.card(width: self.panelWidth) {
+                    UsageLimitDetailPanelView(
+                        account: active,
+                        kind: .week,
+                        window: window,
+                        now: self.now,
+                        width: self.panelWidth,
+                        sessionsLeft: UsageSessionsLeft.make(for: .week, account: active, in: state, now: self.now))
+                }
+                ForEach(UsageClaudeFacts.extras(for: active, now: self.now, detailWidth: self.panelWidth), id: \.fact.id) { extra in
+                    if let detail = extra.detail {
+                        self.card(width: self.panelWidth) { detail() }
+                    }
+                }
             }
         }
     }

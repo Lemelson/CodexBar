@@ -580,14 +580,24 @@ public struct UsageLimitCardFactRow: View {
     let last: Bool
     /// Leaves room for the chevron of a fact with a hover detail.
     let hasDetail: Bool
+    /// The first row under the header when a card has no limit rows above it.
+    let afterHeader: Bool
     @Environment(\.usageRowHighlighted) private var highlighted
 
-    public init(fact: UsageLimitCardFact, style: UsageLimitCardStyle, width: CGFloat, last: Bool, hasDetail: Bool = false) {
+    public init(
+        fact: UsageLimitCardFact,
+        style: UsageLimitCardStyle,
+        width: CGFloat,
+        last: Bool,
+        hasDetail: Bool = false,
+        afterHeader: Bool = false)
+    {
         self.fact = fact
         self.style = style
         self.width = width
         self.last = last
         self.hasDetail = hasDetail
+        self.afterHeader = afterHeader
     }
 
     public var body: some View {
@@ -624,7 +634,8 @@ public struct UsageLimitCardFactRow: View {
         .padding(.vertical, 7)
         .modifier(UsageLimitCardSeam())
         .modifier(UsageLimitCardSlice(
-            style: self.style, width: self.width, last: self.last, highlighted: self.highlighted))
+            style: self.style, width: self.width, last: self.last, highlighted: self.highlighted,
+            spill: self.afterHeader))
     }
 }
 

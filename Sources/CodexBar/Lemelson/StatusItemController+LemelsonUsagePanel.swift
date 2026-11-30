@@ -574,15 +574,22 @@ extension StatusItemController {
         // Captions with the age of a reading change length, so heights are re-measured every ten minutes.
         let ageBucket = Int(now.timeIntervalSince1970 / 600)
         let panelWidth = Self.lemelsonSubpanelWidth
+        let showsResetCredits = !self.settings.hiddenUsageItemIDs(for: .claude).contains(.claudeResetCredits)
         for (index, account) in state.claudeLimitAccounts.enumerated() {
             let style = UsageLimitCardStyle(account: account, in: state)
             let windows = account.visibleWindows
+            let extras = UsageClaudeFacts.extras(
+                for: account,
+                now: now,
+                showsResetCredits: showsResetCredits,
+                detailWidth: panelWidth)
+            let hasBody = !windows.isEmpty || !extras.isEmpty
             menu.addItem(self.makeMenuCardItem(
-                UsageLimitCardHeader(account: account, style: style, now: now, width: width, hasLimits: !windows.isEmpty),
+                UsageLimitCardHeader(account: account, style: style, now: now, width: width, hasLimits: hasBody),
                 id: "lemelsonHeader-\(index)",
                 width: width,
                 heightCacheScope: "lemelson-claude-card-header-\(account.uuid)",
-                heightCacheFingerprint: "\(stamp):\(ageBucket)",
+                heightCacheFingerprint: "\(stamp):\(ageBucket):\(hasBody)",
                 layout: .joined))
             for (windowIndex, (kind, window)) in windows.enumerated() {
                 let id = "\(Self.lemelsonLimitRowPrefix)\(index)-\(kind.rawValue)"
@@ -603,14 +610,36 @@ extension StatusItemController {
                         now: now,
                         width: width,
                         sessionsLeft: UsageSessionsLeft.make(for: kind, account: account, in: state, now: now),
-                        last: windowIndex == windows.count - 1,
+                        last: windowIndex == windows.count - 1 && extras.isEmpty,
                         afterHeader: windowIndex == 0)),
                     id: id,
                     width: width,
                     heightCacheScope: "lemelson-claude-card-limit-\(account.uuid)-\(kind.rawValue)",
-                    heightCacheFingerprint: "\(stamp):\(ageBucket)",
+                    heightCacheFingerprint: "\(stamp):\(ageBucket):\(extras.isEmpty)",
                     layout: .joined,
                     onClick: {}))
+            }
+            for (extraIndex, extra) in extras.enumerated() {
+                let id = "lemelsonFact-\(index)-\(extra.fact.id)"
+                if let detail = extra.detail {
+                    self.lemelsonRegisterDetail(.swiftUI(key: id, width: panelWidth) {
+                        detail()
+                    })
+                }
+                menu.addItem(self.makeMenuCardItem(
+                    LemelsonHighlightBridge(content: UsageLimitCardFactRow(
+                        fact: extra.fact,
+                        style: style,
+                        width: width,
+                        last: extraIndex == extras.count - 1,
+                        hasDetail: extra.detail != nil,
+                        afterHeader: windows.isEmpty && extraIndex == 0)),
+                    id: id,
+                    width: width,
+                    heightCacheScope: "lemelson-claude-card-fact-\(account.uuid)-\(extra.fact.id)",
+                    heightCacheFingerprint: "\(stamp):\(ageBucket):\(extra.fact.value):\(extra.fact.caption ?? "")",
+                    layout: .joined,
+                    onClick: extra.detail != nil ? {} : nil))
             }
         }
         // Always the one quiet line, as on the provider pages: refreshing or not, the page keeps its height.
