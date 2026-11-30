@@ -12,6 +12,27 @@ struct LemelsonExpiringResetTests {
     }
 
     @Test
+    func notificationStagesAreRecordedPerCreditAndOnlyMoveForward() {
+        let expiry = Date(timeIntervalSince1970: 10000)
+        var receipts: [String: Double] = ["expired": 5000]
+        func claim(_ key: String, remaining: TimeInterval) -> Int? {
+            LemelsonResetReminderStage.claimNotification(
+                for: key, expiresAt: expiry, now: expiry.addingTimeInterval(-remaining), receipts: &receipts)
+        }
+        #expect(claim("codex", remaining: 3601) == nil)
+        #expect(claim("codex", remaining: 3600) == 60)
+        #expect(receipts["expired"] == nil)
+        #expect(claim("codex", remaining: 3595) == nil)
+        #expect(claim("codex", remaining: 1800) == 30)
+        #expect(claim("codex", remaining: 900) == 15)
+        #expect(claim("codex", remaining: 300) == 5)
+        #expect(claim("codex", remaining: 295) == nil)
+        #expect(claim("claude", remaining: 900) == 15)
+        #expect(claim("claude", remaining: 1800) == nil)
+        #expect(claim("claude", remaining: 0) == nil)
+    }
+
+    @Test
     func automaticRequiresAnEarlierWarningAndAnUnexpiredCredit() {
         let now = Date(timeIntervalSince1970: 10000)
         let expiry = now.addingTimeInterval(290)

@@ -1,6 +1,30 @@
+import AppKit
 import CodexBarCore
 import Foundation
 @preconcurrency import UserNotifications
+
+enum ResetCreditNotificationProvider: String, CaseIterable, Sendable {
+    case codex, claude
+
+    var categoryIdentifier: String {
+        "codexbar-reset-credit-\(self.rawValue)"
+    }
+
+    var usageURL: URL? {
+        switch self {
+        case .codex: URL(string: "https://chatgpt.com/codex/settings/usage")
+        case .claude: URL(string: "https://claude.ai/settings/usage")
+        }
+    }
+
+    init?(categoryIdentifier: String) {
+        switch categoryIdentifier {
+        case Self.codex.categoryIdentifier: self = .codex
+        case Self.claude.categoryIdentifier: self = .claude
+        default: return nil
+        }
+    }
+}
 
 @MainActor
 final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
@@ -20,17 +44,30 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     func configureUpdateAction(_ openSettings: @escaping @MainActor () -> Void) {
         self.openUpdateSettings = openSettings
         guard !Self.isRunningUnderTests else { return }
-        self.centerProvider().delegate = self
+        let center = self.centerProvider()
+        center.delegate = self
+        let identifiers = [Self.updateCategoryIdentifier] + ResetCreditNotificationProvider.allCases.map(
+            \.categoryIdentifier)
+        center.setNotificationCategories(Set(identifiers.map {
+            UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [])
+        }))
     }
 
     func handleResponse(categoryIdentifier: String, actionIdentifier: String) {
-        guard categoryIdentifier == Self.updateCategoryIdentifier,
-              actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        self.openUpdateSettings?()
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        if categoryIdentifier == Self.updateCategoryIdentifier {
+            self.openUpdateSettings?()
+        } else if let url = ResetCreditNotificationProvider(categoryIdentifier: categoryIdentifier)?.usageURL {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     nonisolated static func presentationOptions(categoryIdentifier: String) -> UNNotificationPresentationOptions {
-        categoryIdentifier == self.updateCategoryIdentifier ? [.banner, .list] : []
+        if categoryIdentifier == self.updateCategoryIdentifier { return [.banner, .list] }
+        if ResetCreditNotificationProvider(categoryIdentifier: categoryIdentifier) != nil {
+            return [.banner, .list, .sound]
+        }
+        return []
     }
 
     nonisolated func userNotificationCenter(

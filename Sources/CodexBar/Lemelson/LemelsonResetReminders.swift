@@ -8,10 +8,25 @@ import SwiftUI
 enum LemelsonResetReminderStage {
     static let automaticWindow: TimeInterval = 300
     static let minimumWarning: TimeInterval = 60
+    private static let thresholds = [5, 15, 30, 60]
 
     static func minutes(remaining: TimeInterval) -> Int? {
         guard remaining > 0 else { return nil }
-        return [5, 15, 30, 60].first { remaining <= Double($0) * 60 }
+        return self.thresholds.first { remaining <= Double($0) * 60 }
+    }
+
+    static func claimNotification(
+        for creditKey: String, expiresAt: Date, now: Date, receipts: inout [String: Double]) -> Int?
+    {
+        guard let stage = self.minutes(remaining: expiresAt.timeIntervalSince(now)) else { return nil }
+        let expiry = expiresAt.timeIntervalSince1970
+        let prefix = "\(creditKey):\(expiry):"
+        guard !self.thresholds.contains(where: { $0 <= stage && receipts[prefix + String($0)] != nil }) else {
+            return nil
+        }
+        receipts = receipts.filter { $0.value > now.timeIntervalSince1970 }
+        receipts[prefix + String(stage)] = expiry
+        return stage
     }
 
     static func canApplyAutomatically(
@@ -61,6 +76,7 @@ final class LemelsonResetReminders {
     static let enabledKey = "lemelsonResetRemindersEnabled"
     static let automaticKey = "lemelsonAutomaticCodexResetEnabled"
     private static let suppressionKey = "lemelsonResetReminderSuppression"
+    private static let notificationReceiptsKey = "lemelsonResetReminderNotificationReceipts"
 
     struct CodexOffer: Equatable {
         let account: CodexVisibleAccount
@@ -128,8 +144,10 @@ final class LemelsonResetReminders {
             let candidate = controller.codexResetReminderOffer(now: now)
             self.codex.update(candidate.flatMap { self.canUse($0, now: now) ? $0 : nil })
         }
-        self.claude = controller.claudeResetReminderOffers(now: now)
-            .first { !self.isSuppressed($0.key, now: now) }
+        let claudeOffers = controller.claudeResetReminderOffers(now: now)
+            .filter { !self.isSuppressed($0.key, now: now) }
+        self.claude = claudeOffers.first
+        self.postExpiryNotifications(controller: controller, claudeOffers: claudeOffers, now: now)
         self.render(controller: controller, now: now)
 
         guard self.attempt == .idle, let offer = self.codex.offer, self.panel?.isVisible == true else { return }
@@ -246,6 +264,60 @@ final class LemelsonResetReminders {
         !self.isSuppressed(offer.key, now: now) && !self.isSuppressed(offer.creditKey, now: now)
     }
 
+    private func postExpiryNotifications(
+        controller: StatusItemController, claudeOffers: [ClaudeOffer], now: Date)
+    {
+        let codex = self.attempt == .idle ? self.codex.offer : nil
+        guard codex != nil || !claudeOffers.isEmpty else { return }
+
+        let defaults = UserDefaults.standard
+        let stored = defaults.dictionary(forKey: Self.notificationReceiptsKey) as? [String: Double] ?? [:]
+        var receipts = stored
+        if let codex, let stage = LemelsonResetReminderStage.claimNotification(
+            for: codex.creditKey, expiresAt: codex.credit.expiresAt, now: now, receipts: &receipts)
+        {
+            let name = controller.resetReminderName(codex.account.displayName)
+            self.postExpiryNotification(
+                .codex, title: "Codex reset credit", name: name, stage: stage, expiresAt: codex.credit.expiresAt,
+                isCurrent: { [weak self] in
+                    guard let self, self.attempt != .cancelled else { return false }
+                    return self.codex.offer == codex || self.applying == codex
+                })
+        }
+        for offer in claudeOffers {
+            guard let stage = LemelsonResetReminderStage.claimNotification(
+                for: offer.key, expiresAt: offer.expiresAt, now: now, receipts: &receipts)
+            else { continue }
+            self.postExpiryNotification(
+                .claude, title: "Claude \(offer.kind) reset", name: offer.accountName, stage: stage,
+                expiresAt: offer.expiresAt, isCurrent: { [weak self, weak controller] in
+                    controller?.claudeResetReminderOffers(now: Date()).contains { $0.key == offer.key } == true
+                        && self?.isSuppressed(offer.key, now: Date()) == false
+                })
+        }
+        if receipts != stored { defaults.set(receipts, forKey: Self.notificationReceiptsKey) }
+    }
+
+    private func postExpiryNotification(
+        _ provider: ResetCreditNotificationProvider,
+        title: String,
+        name: String,
+        stage: Int,
+        expiresAt: Date,
+        isCurrent: @escaping @MainActor () -> Bool)
+    {
+        AppNotifications.shared.post(
+            idPrefix: "reset-credit-reminder",
+            title: title,
+            body: "\(name) · Expires within \(stage) min. Open Usage for details.",
+            categoryIdentifier: provider.categoryIdentifier,
+            isCurrent: { [weak self] in
+                self?.enabled == true
+                    && LemelsonResetReminderStage.minutes(remaining: expiresAt.timeIntervalSinceNow) == stage
+                    && isCurrent()
+            })
+    }
+
     private func render(controller: StatusItemController, now: Date) {
         var rows: [ResetReminderRow] = []
         if let offer = self.applying, self.attempt != .cancelled {
@@ -292,7 +364,7 @@ final class LemelsonResetReminders {
                 id: offer.key, title: "Claude · \(offer.accountName)",
                 detail: "\(offer.kind) reset expires within \(stage) min.",
                 actionLabel: "Open Usage", action: {
-                    guard let url = URL(string: "https://claude.ai/settings/usage") else { return }
+                    guard let url = ResetCreditNotificationProvider.claude.usageURL else { return }
                     NSWorkspace.shared.open(url)
                 }, cancel: { [weak self, weak controller] in
                     guard let self, let controller, self.claude == offer else { return }
@@ -343,7 +415,9 @@ final class LemelsonResetReminders {
     }
 
     private func notify(_ body: String) {
-        AppNotifications.shared.post(idPrefix: "codex-exact-reset", title: "Codex reset credit", body: body)
+        AppNotifications.shared.post(
+            idPrefix: "codex-exact-reset", title: "Codex reset credit", body: body,
+            categoryIdentifier: ResetCreditNotificationProvider.codex.categoryIdentifier)
     }
 
     private func isSuppressed(_ key: String, now: Date) -> Bool {

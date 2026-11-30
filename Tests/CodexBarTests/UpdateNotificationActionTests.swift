@@ -33,9 +33,22 @@ struct UpdateNotificationActionTests {
     }
 
     @Test
-    func `only update notices gain a silent foreground banner`() {
+    func `update notices retain a silent foreground banner`() {
         #expect(AppNotifications.presentationOptions(
             categoryIdentifier: AppNotifications.updateCategoryIdentifier) == [.banner, .list])
         #expect(AppNotifications.presentationOptions(categoryIdentifier: "").isEmpty)
+    }
+
+    @Test(arguments: [
+        (ResetCreditNotificationProvider.codex, "https://chatgpt.com/codex/settings/usage"),
+        (.claude, "https://claude.ai/settings/usage"),
+    ])
+    func resetRemindersPresentForegroundAlertsAndPointToUsage(
+        _ provider: ResetCreditNotificationProvider, _ url: String)
+    {
+        let category = provider.categoryIdentifier
+        #expect(ResetCreditNotificationProvider(categoryIdentifier: category) == provider)
+        #expect(provider.usageURL?.absoluteString == url)
+        #expect(AppNotifications.presentationOptions(categoryIdentifier: category) == [.banner, .list, .sound])
     }
 }
