@@ -149,12 +149,13 @@ struct LemelsonClaudeResetCreditsTests {
     }
 
     @Test
-    func `menu bar alert uses dot under two days and adds compact red timer under twelve hours`() {
+    func `menu bar alert uses dot under two days and adds compact red timer under one day`() {
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: nil) == .none)
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 0) == .none)
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 48 * 3600 + 1) == .none)
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 47 * 3600) == .dot)
-        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 12 * 3600) == .dot)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 24 * 3600) == .dot)
+        #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 24 * 3600 - 1) == .dotAndTimer("23h"))
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 11 * 3600 + 59 * 60) == .dotAndTimer("11h"))
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 2 * 3600 + 15 * 60) == .dotAndTimer("2h"))
         #expect(UsageResetBannerAlert.menuBarState(soonestRemaining: 45 * 60) == .dotAndTimer("45m"))

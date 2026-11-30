@@ -22,11 +22,11 @@ public enum UsageLimitResetUrgency {
 }
 
 /// Top-level expiry alerts for the macOS menu bar spend item and the provider switcher tabs:
-///   • Menu bar: < 48h shows a red dot beside `$N`; < 12h adds a red countdown (`↺11h`, `↺45m`).
+///   • Menu bar: < 48h shows a red dot beside `$N`; < 24h adds a red countdown (`↺23h`, `↺45m`).
 ///   • Provider tabs (B4): < 48h tints the tab's icon & title red + corner dot; < 24h adds a red wash.
 public enum UsageResetBannerAlert {
     public static let menuBarDotSeconds: TimeInterval = 48 * 3600
-    public static let menuBarTimerSeconds: TimeInterval = 12 * 3600
+    public static let menuBarTimerSeconds: TimeInterval = 24 * 3600
     public static let tabTextAlertSeconds: TimeInterval = 48 * 3600
     public static let tabZoneAlertSeconds: TimeInterval = 24 * 3600
 
@@ -50,7 +50,7 @@ public enum UsageResetBannerAlert {
         }
     }
 
-    /// Compact countdown for the menu bar when < 12h remain: "11h", "2h", "45m", "1m".
+    /// Compact countdown for the menu bar when < 24h remain: "23h", "2h", "45m", "1m".
     public static func compactTimer(remaining: TimeInterval) -> String {
         let minutes = max(1, Int((remaining / 60).rounded(.up)))
         if minutes < 60 {

@@ -199,7 +199,7 @@ extension StatusItemController {
         return false
     }
 
-    /// Renders a Retina-sharp non-template menu bar image with a red dot (`< 48h`) and optional red timer (`< 12h`).
+    /// Renders a Retina-sharp non-template menu bar image with a red dot (`< 48h`) and optional red timer (`< 24h`).
     static func lemelsonMenuBarAlertImage(
         text: String,
         timerText: String?,
