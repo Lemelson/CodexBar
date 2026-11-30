@@ -475,7 +475,7 @@ struct LemelsonCodexTabTests {
         // The expired one is gone; the dated one and the undated one count.
         #expect(facts.map(\.fact.id) == ["reset-credits"])
         #expect(facts.first?.fact.value == "2 available")
-        #expect(facts.first?.fact.caption?.hasPrefix("Next one expires in") == true)
+        #expect(facts.first?.fact.caption?.hasPrefix("Next expires in") == true)
         // Only undated credits: no expiry to name.
         let undated = UsageProviderBlock.Credits(remaining: nil, resetCredits: [nil], updatedAt: stamp)
         var only = entry

@@ -255,7 +255,7 @@ public struct UsageCodexPage {
                         scope: cardScope + "fact-\(extra.fact.id)",
                         separatorAfter: last,
                         inCard: true,
-                        fingerprint: ":\(entry.account.isActive):" + (extra.fact.caption ?? ""),
+                        fingerprint: ":\(entry.account.isActive):\(extra.fact.urgency.rawValue):" + (extra.fact.caption ?? ""),
                         detail: extra.detail)
                 }
             }

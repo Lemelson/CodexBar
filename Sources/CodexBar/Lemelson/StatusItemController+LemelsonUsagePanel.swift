@@ -637,7 +637,7 @@ extension StatusItemController {
                     id: id,
                     width: width,
                     heightCacheScope: "lemelson-claude-card-fact-\(account.uuid)-\(extra.fact.id)",
-                    heightCacheFingerprint: "\(stamp):\(ageBucket):\(extra.fact.value):\(extra.fact.caption ?? "")",
+                    heightCacheFingerprint: "\(stamp):\(ageBucket):\(extra.fact.urgency.rawValue):\(extra.fact.value):\(extra.fact.caption ?? "")",
                     layout: .joined,
                     onClick: extra.detail != nil ? {} : nil))
             }

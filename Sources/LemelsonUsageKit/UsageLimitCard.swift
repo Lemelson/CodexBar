@@ -67,6 +67,8 @@ struct UsageLimitCardSlice: ViewModifier {
     var highlighted = false
     /// The row right under the header: it draws the end of the header's tint wash at its top.
     var spill = false
+    /// Urgent alert wash filling the whole row slice (e.g. reset credit expiring within 24 hours).
+    var alertFill = false
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
@@ -84,6 +86,11 @@ struct UsageLimitCardSlice: ViewModifier {
                     Color(nsColor: .selectedContentBackgroundColor)
                 } else {
                     Color.primary.opacity(self.scheme == .dark ? 0.044 : 0.045)
+                        .overlay {
+                            if self.alertFill {
+                                UsagePalette.paceBad.opacity(self.scheme == .dark ? 0.28 : 0.20)
+                            }
+                        }
                         .overlay(alignment: .top) {
                             if self.spill {
                                 UsageLimitCardWash.spill(self.style.washTint, scheme: self.scheme)
@@ -555,6 +562,14 @@ public struct UsageLimitCardRow: View {
 /// A compact fact a provider page shows inside its card, after the limit rows, e.g. Codex's credits balance.
 /// The app supplies them (`UsageProviderPage(extras:)`); the kit only draws them.
 public struct UsageLimitCardFact: Identifiable, Sendable, Equatable {
+    public enum Urgency: String, Sendable, Equatable {
+        case normal
+        /// Under 3 days left: highlight the row's text in red.
+        case textAlert
+        /// Under 24 hours left: highlight the entire row zone in red.
+        case zoneAlert
+    }
+
     public let id: String
     /// SF Symbol name, drawn like a limit row's icon.
     public let symbol: String
@@ -563,17 +578,28 @@ public struct UsageLimitCardFact: Identifiable, Sendable, Equatable {
     public let value: String
     /// Optional quiet line under it: "Next expires in 5d 9h".
     public let caption: String?
+    public let urgency: Urgency
 
-    public init(id: String, symbol: String, title: String, value: String, caption: String? = nil) {
+    public init(
+        id: String,
+        symbol: String,
+        title: String,
+        value: String,
+        caption: String? = nil,
+        urgency: Urgency = .normal)
+    {
         self.id = id
         self.symbol = symbol
         self.title = title
         self.value = value
         self.caption = caption
+        self.urgency = urgency
     }
 }
 
 public struct UsageLimitCardFactRow: View {
+    private static let zoneInk = UsagePalette.dynamic(light: 0x9F1A12, dark: 0xFF7B72)
+
     let fact: UsageLimitCardFact
     let style: UsageLimitCardStyle
     let width: CGFloat
@@ -600,12 +626,31 @@ public struct UsageLimitCardFactRow: View {
         self.afterHeader = afterHeader
     }
 
+    private var primaryColor: Color {
+        if self.highlighted { return .white }
+        switch self.fact.urgency {
+        case .normal: return UsageInk.primary(false)
+        case .textAlert: return UsagePalette.paceBad
+        case .zoneAlert: return Self.zoneInk
+        }
+    }
+
+    private var secondaryColor: Color {
+        if self.highlighted { return UsageInk.secondary(true) }
+        switch self.fact.urgency {
+        case .normal: return UsageInk.secondary(false)
+        case .textAlert: return UsagePalette.paceBad
+        case .zoneAlert: return Self.zoneInk
+        }
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let alert = self.fact.urgency != .normal
+        VStack(alignment: .leading, spacing: 1.5) {
             HStack(spacing: 5) {
                 Image(systemName: self.fact.symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(UsageInk.secondary(self.highlighted))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(self.secondaryColor)
                     .frame(width: 13)
                 Text(self.fact.title).lineLimit(1)
                 Spacer(minLength: 4)
@@ -616,26 +661,26 @@ public struct UsageLimitCardFactRow: View {
                 if self.hasDetail {
                     Image(systemName: "chevron.forward")
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(UsageInk.secondary(self.highlighted))
+                        .foregroundStyle(self.secondaryColor.opacity(alert && !self.highlighted ? 0.85 : 1))
                 }
             }
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 11.5, weight: .semibold))
             if let caption = self.fact.caption {
                 Text(caption)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(UsageInk.secondary(self.highlighted))
+                    .font(.system(size: 9.5, weight: alert ? .medium : .regular))
+                    .foregroundStyle(self.secondaryColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 18)
             }
         }
-        .foregroundStyle(UsageInk.primary(self.highlighted))
+        .foregroundStyle(self.primaryColor)
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 5.5)
         .modifier(UsageLimitCardSeam())
         .modifier(UsageLimitCardSlice(
             style: self.style, width: self.width, last: self.last, highlighted: self.highlighted,
-            spill: self.afterHeader))
+            spill: self.afterHeader, alertFill: self.fact.urgency == .zoneAlert))
     }
 }
 

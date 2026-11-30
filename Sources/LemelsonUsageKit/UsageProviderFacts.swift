@@ -4,11 +4,28 @@ import SwiftUI
 // The numbers come from CodexBar's own Codex snapshot (the app passes them in); this file only turns them
 // into card rows and their hover detail, so the app and the preview draw them the same way.
 
+// Shared urgency thresholds for expiring limit reset credits (Codex and Claude):
+//   • under 24 hours: highlight the entire row zone in red (.zoneAlert)
+//   • under 3 days:   highlight the row text in red (.textAlert)
+//   • 3+ days / none: normal quiet row (.normal)
+public enum UsageLimitResetUrgency {
+    public static let zoneAlertSeconds: TimeInterval = 24 * 3600
+    public static let textAlertSeconds: TimeInterval = 3 * 24 * 3600
+
+    public static func forRemaining(_ seconds: TimeInterval?) -> UsageLimitCardFact.Urgency {
+        guard let seconds, seconds.isFinite else { return .normal }
+        if seconds < self.zoneAlertSeconds { return .zoneAlert }
+        if seconds < self.textAlertSeconds { return .textAlert }
+        return .normal
+    }
+}
+
 public enum UsageCodexFacts {
-    /// The credits balance and the limit reset credits, in this order; a fact without data is left out.
-    ///   - creditsLeft: the credits balance CodexBar shows on its Codex card (`CreditsSnapshot.displayRemaining`).
+    /// The credits balance (when positive) and the limit reset credits, in this order; a fact without data is left out.
+    ///   - creditsLeft: the credits balance CodexBar shows on its Codex card (`CreditsSnapshot.displayRemaining`);
+    ///     zero or negative balances are hidden.
     ///   - creditsNote: CodexBar's own line under the balance (a monthly credit cap, why the balance is
-    ///     unavailable), shown as is.
+    ///     unavailable), shown in the detail panel.
     ///   - resetCredits: expiry of each available limit reset credit, soonest first (nil: no expiry); nil when
     ///     CodexBar has no reset credit data or hides it.
     @MainActor
@@ -20,9 +37,17 @@ public enum UsageCodexFacts {
         detailWidth: CGFloat = UsageProviderPage.defaultDetailWidth) -> [UsageProviderPage.Extra]
     {
         var extras: [UsageProviderPage.Extra] = []
-        if let creditsLeft, creditsLeft.isFinite {
+        if let creditsLeft, creditsLeft.isFinite, creditsLeft > 0 {
             let note = creditsNote?.trimmingCharacters(in: .whitespacesAndNewlines)
-            var lines = [UsageLimitCardFactDetail.Line(label: "Balance", value: self.exact(creditsLeft) + " credits")]
+            var lines = [
+                UsageLimitCardFactDetail.Line(label: "Balance", value: self.exact(creditsLeft) + " credits"),
+                UsageLimitCardFactDetail.Line(
+                    label: "Covers",
+                    value: "Codex CLI, IDE, app, web & ChatGPT overage (metered by tokens)"),
+                UsageLimitCardFactDetail.Line(
+                    label: "OpenAI API",
+                    value: "Separate billing — cannot be used with API keys on platform.openai.com"),
+            ]
             if let note, !note.isEmpty {
                 lines.append(.init(label: "Note", value: note))
             }
@@ -34,23 +59,46 @@ public enum UsageCodexFacts {
                     value: "\(self.credits(creditsLeft)) left"),
                 detail: { [lines] in
                     AnyView(UsageLimitCardFactDetail(
-                        title: "Credits",
-                        text: "Credits pay for Codex use past your plan's limits; OpenAI takes them only then.",
+                        title: "Codex credits",
+                        text: "Extra usage balance for your ChatGPT / Codex plan. OpenAI draws from it only after your included 5-hour or weekly limits run out.",
                         lines: lines,
+                        labelWidth: 68,
                         width: detailWidth))
                 }))
         }
         if let resetCredits, !resetCredits.isEmpty {
-            let next = resetCredits.compactMap(\.self).min()
-            let caption = next.map { "Next one expires in \(UsageFormat.duration($0.timeIntervalSince(now)))" }
-                ?? "No expiry date"
-            let lines = resetCredits.enumerated().map { index, date in
-                UsageLimitCardFactDetail.Line(
+            let expirations = resetCredits.compactMap(\.self)
+            let next = expirations.min()
+            let soonestRemaining = next.map { $0.timeIntervalSince(now) }
+            let urgency = UsageLimitResetUrgency.forRemaining(soonestRemaining)
+            let caption: String = if let next, let remaining = soonestRemaining {
+                {
+                    let hasDistinct = Set(expirations.map { Int($0.timeIntervalSince1970.rounded()) }).count > 1
+                        || expirations.count < resetCredits.count
+                    let prefix = hasDistinct ? "Next expires in" : "Expires in"
+                    return "\(prefix) \(UsageFormat.duration(remaining))"
+                }()
+            } else {
+                "No expiry date"
+            }
+            let currentYear = Calendar.current.component(.year, from: now)
+            let lines = resetCredits.enumerated().map { index, date -> UsageLimitCardFactDetail.Line in
+                let remaining = date.map { $0.timeIntervalSince(now) }
+                let lineUrgency = UsageLimitResetUrgency.forRemaining(remaining)
+                let value: String = if let date, let remaining {
+                    {
+                        let sameYear = Calendar.current.component(.year, from: date) == currentYear
+                        let pattern = sameYear ? "EEE MMM d, HH:mm" : "MMM d, yyyy, HH:mm"
+                        return "expires in \(UsageFormat.duration(remaining)) · "
+                            + UsageFormat.format(date, pattern)
+                    }()
+                } else {
+                    "no expiry date"
+                }
+                return UsageLimitCardFactDetail.Line(
                     label: "\(index + 1).",
-                    value: date.map {
-                        "expires in \(UsageFormat.duration($0.timeIntervalSince(now))) · "
-                            + UsageFormat.format($0, "EEE MMM d, HH:mm")
-                    } ?? "no expiry date")
+                    value: value,
+                    urgency: lineUrgency)
             }
             extras.append(.init(
                 fact: UsageLimitCardFact(
@@ -58,7 +106,8 @@ public enum UsageCodexFacts {
                     symbol: "arrow.counterclockwise",
                     title: "Limit reset credits",
                     value: "\(resetCredits.count) available",
-                    caption: caption),
+                    caption: caption,
+                    urgency: urgency),
                 detail: {
                     AnyView(UsageLimitCardFactDetail(
                         title: "Limit reset credits",
@@ -159,11 +208,13 @@ public enum UsageClaudeFacts {
             return "\(count) \(entry.label)"
         }
         let expirations = available.compactMap(\.expiresAt)
-        if let soonest = expirations.min() {
+        let soonestRemaining = expirations.min().map { $0 - nowTs }
+        let urgency = UsageLimitResetUrgency.forRemaining(soonestRemaining)
+        if let remaining = soonestRemaining {
             let hasDistinctExpiries = Set(expirations.map { Int($0.rounded()) }).count > 1
                 || expirations.count < available.count
             let prefix = hasDistinctExpiries ? "next expires in" : "expires in"
-            captionParts.append("\(prefix) \(UsageFormat.duration(soonest - nowTs))")
+            captionParts.append("\(prefix) \(UsageFormat.duration(remaining))")
         } else {
             captionParts.append("no expiry date")
         }
@@ -172,19 +223,22 @@ public enum UsageClaudeFacts {
         let currentYear = Calendar.current.component(.year, from: now)
         let lines = available.enumerated().map { index, credit in
             let kindLabel = self.detailKindLabel(for: credit.kind)
-            let expiryText: String = if let ts = credit.expiresAt {
+            let remaining = credit.expiresAt.map { $0 - nowTs }
+            let lineUrgency = UsageLimitResetUrgency.forRemaining(remaining)
+            let expiryText: String = if let ts = credit.expiresAt, let remaining {
                 {
                     let date = Date(timeIntervalSince1970: ts)
                     let sameYear = Calendar.current.component(.year, from: date) == currentYear
                     let pattern = sameYear ? "EEE MMM d, HH:mm" : "MMM d, yyyy, HH:mm"
-                    return "expires in \(UsageFormat.duration(ts - nowTs)) · \(UsageFormat.format(date, pattern))"
+                    return "expires in \(UsageFormat.duration(remaining)) · \(UsageFormat.format(date, pattern))"
                 }()
             } else {
                 "no expiry date"
             }
             return UsageLimitCardFactDetail.Line(
                 label: "\(index + 1).",
-                value: "\(kindLabel) · \(expiryText)")
+                value: "\(kindLabel) · \(expiryText)",
+                urgency: lineUrgency)
         }
 
         return [
@@ -194,7 +248,8 @@ public enum UsageClaudeFacts {
                     symbol: "arrow.counterclockwise",
                     title: "Limit reset credits",
                     value: "\(available.count) available",
-                    caption: caption),
+                    caption: caption,
+                    urgency: urgency),
                 detail: {
                     AnyView(UsageLimitCardFactDetail(
                         title: "Limit reset credits",
@@ -221,22 +276,33 @@ public struct UsageLimitCardFactDetail: View {
     public struct Line: Hashable, Sendable {
         public let label: String
         public let value: String
+        public let urgency: UsageLimitCardFact.Urgency
 
-        public init(label: String, value: String) {
+        public init(label: String, value: String, urgency: UsageLimitCardFact.Urgency = .normal) {
             self.label = label
             self.value = value
+            self.urgency = urgency
         }
     }
 
     let title: String
     let text: String
     let lines: [Line]
+    /// When set, labels align left inside a fixed column (key-value tables); nil keeps compact right-aligned index labels.
+    let labelWidth: CGFloat?
     let width: CGFloat
 
-    public init(title: String, text: String, lines: [Line], width: CGFloat = UsageProviderPage.defaultDetailWidth) {
+    public init(
+        title: String,
+        text: String,
+        lines: [Line],
+        labelWidth: CGFloat? = nil,
+        width: CGFloat = UsageProviderPage.defaultDetailWidth)
+    {
         self.title = title
         self.text = text
         self.lines = lines
+        self.labelWidth = labelWidth
         self.width = width
     }
 
@@ -248,14 +314,22 @@ public struct UsageLimitCardFactDetail: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: self.labelWidth != nil ? 6 : 4) {
                 ForEach(self.lines, id: \.self) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(line.label)
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 16, alignment: .trailing)
+                    HStack(alignment: .firstTextBaseline, spacing: self.labelWidth != nil ? 8 : 6) {
+                        if let labelWidth = self.labelWidth {
+                            Text(line.label)
+                                .foregroundStyle(.secondary)
+                                .frame(width: labelWidth, alignment: .leading)
+                        } else {
+                            Text(line.label)
+                                .foregroundStyle(line.urgency == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(UsagePalette.paceBad))
+                                .frame(minWidth: 16, alignment: .trailing)
+                        }
                         Text(line.value)
                             .monospacedDigit()
+                            .fontWeight(line.urgency == .zoneAlert ? .semibold : .regular)
+                            .foregroundStyle(line.urgency == .normal ? AnyShapeStyle(.primary) : AnyShapeStyle(UsagePalette.paceBad))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.system(size: 11))

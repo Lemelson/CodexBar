@@ -32,7 +32,42 @@ struct LemelsonClaudeResetCreditsTests {
         #expect(extra.fact.title == "Limit reset credits")
         #expect(extra.fact.value == "2 available")
         #expect(extra.fact.caption == "1 full · 1 Fable · next expires in 10d 1h")
+        #expect(extra.fact.urgency == .normal)
         #expect(extra.detail != nil)
+    }
+
+    @MainActor
+    @Test
+    func `claude reset credits switch urgency under three days and under one day`() throws {
+        let nowTs = Self.now.timeIntervalSince1970
+        let underThreeDays = try Self.decodeAccount([
+            "uuid": "acc-u3",
+            "name": "Account U3",
+            "short": "Account U3",
+            "resetCredits": [
+                "measuredAt": nowTs,
+                "credits": [
+                    ["kind": "full", "expiresAt": nowTs + 2 * 86400],
+                    ["kind": "fable", "expiresAt": nowTs + 90 * 86400],
+                ],
+            ],
+        ])
+        let u3 = try #require(UsageClaudeFacts.extras(for: underThreeDays, now: Self.now).first)
+        #expect(u3.fact.urgency == .textAlert)
+
+        let underOneDay = try Self.decodeAccount([
+            "uuid": "acc-u1",
+            "name": "Account U1",
+            "short": "Account U1",
+            "resetCredits": [
+                "measuredAt": nowTs,
+                "credits": [
+                    ["kind": "fable", "expiresAt": nowTs + 12 * 3600],
+                ],
+            ],
+        ])
+        let u1 = try #require(UsageClaudeFacts.extras(for: underOneDay, now: Self.now).first)
+        #expect(u1.fact.urgency == .zoneAlert)
     }
 
     @MainActor

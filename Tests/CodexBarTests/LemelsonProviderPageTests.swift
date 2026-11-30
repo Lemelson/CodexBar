@@ -212,16 +212,32 @@ struct LemelsonProviderBlockTests {
         #expect(UsageCodexFacts.exact(58169.35) == "58,169.35")
         #expect(UsageCodexFacts.exact(12.5) == "12.50")
         #expect(extras[1].fact.value == "3 available")
-        // The soonest expiry, whatever the order.
-        #expect(extras[1].fact.caption == "Next one expires in 1d")
+        // The soonest expiry, whatever the order (1d -> < 3d text alert).
+        #expect(extras[1].fact.caption == "Next expires in 1d")
+        #expect(extras[1].fact.urgency == .textAlert)
         #expect(extras[1].detail != nil)
-        // Nothing to show: no rows at all.
+        // Nothing to show: zero/negative/nil credits and empty resets yield no rows at all.
         #expect(UsageCodexFacts.extras(creditsLeft: nil, resetCredits: nil, now: now).isEmpty)
-        #expect(UsageCodexFacts.extras(creditsLeft: nil, resetCredits: [], now: now).isEmpty)
+        #expect(UsageCodexFacts.extras(creditsLeft: 0, resetCredits: nil, now: now).isEmpty)
+        #expect(UsageCodexFacts.extras(creditsLeft: -5, resetCredits: [], now: now).isEmpty)
         let small = UsageCodexFacts.extras(creditsLeft: 12.5, creditsNote: "Monthly cap", resetCredits: [nil], now: now)
         #expect(small.map(\.fact.value) == ["12.5 left", "1 available"])
         // CodexBar's own note goes into the credits panel, not under the row.
         #expect(small.map(\.fact.caption) == [nil, "No expiry date"])
+        #expect(small[1].fact.urgency == .normal)
+        // Under 24 hours: entire row zone highlighted in red; 3+ days: normal.
+        let critical = UsageCodexFacts.extras(
+            creditsLeft: 0,
+            resetCredits: [now.addingTimeInterval(16 * 3600)],
+            now: now)
+        #expect(critical.map(\.fact.id) == ["reset-credits"])
+        #expect(critical[0].fact.caption == "Expires in 16h")
+        #expect(critical[0].fact.urgency == .zoneAlert)
+        let calm = UsageCodexFacts.extras(
+            creditsLeft: nil,
+            resetCredits: [now.addingTimeInterval(3 * 86400 + 60)],
+            now: now)
+        #expect(calm[0].fact.urgency == .normal)
     }
 
     @Test @MainActor
