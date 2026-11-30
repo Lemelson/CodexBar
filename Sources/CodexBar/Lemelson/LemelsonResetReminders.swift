@@ -8,17 +8,27 @@ import SwiftUI
 enum LemelsonResetReminderStage {
     static let automaticWindow: TimeInterval = 300
     static let minimumWarning: TimeInterval = 60
-    private static let thresholds = [5, 15, 30, 60]
+    private static let maximumLeadMinutes = 24 * 60
+    private static let thresholds = [15, 30, 60, 2 * 60, 8 * 60, maximumLeadMinutes]
 
-    static func minutes(remaining: TimeInterval) -> Int? {
+    static func tracks(remaining: TimeInterval) -> Bool {
+        remaining > 0 && remaining <= Double(self.maximumLeadMinutes * 60)
+    }
+
+    static func panelMinutes(remaining: TimeInterval) -> Int? {
         guard remaining > 0 else { return nil }
-        return self.thresholds.first { remaining <= Double($0) * 60 }
+        return self.thresholds.first { $0 <= 60 && remaining <= Double($0 * 60) }
+    }
+
+    static func notificationMinutes(remaining: TimeInterval) -> Int? {
+        guard remaining > self.automaticWindow else { return nil }
+        return self.thresholds.first { remaining <= Double($0 * 60) }
     }
 
     static func claimNotification(
         for creditKey: String, expiresAt: Date, now: Date, receipts: inout [String: Double]) -> Int?
     {
-        guard let stage = self.minutes(remaining: expiresAt.timeIntervalSince(now)) else { return nil }
+        guard let stage = self.notificationMinutes(remaining: expiresAt.timeIntervalSince(now)) else { return nil }
         let expiry = expiresAt.timeIntervalSince1970
         let prefix = "\(creditKey):\(expiry):"
         guard !self.thresholds.contains(where: { $0 <= stage && receipts[prefix + String($0)] != nil }) else {
@@ -150,7 +160,9 @@ final class LemelsonResetReminders {
         self.postExpiryNotifications(controller: controller, claudeOffers: claudeOffers, now: now)
         self.render(controller: controller, now: now)
 
-        guard self.attempt == .idle, let offer = self.codex.offer, self.panel?.isVisible == true else { return }
+        guard self.attempt == .idle, let offer = self.codex.offer, self.panel?.isVisible == true,
+              LemelsonResetReminderStage.panelMinutes(remaining: offer.credit.expiresAt.timeIntervalSince(now)) != nil
+        else { return }
         guard self.automaticEnabled else {
             self.codex.firstShown = nil
             return
@@ -306,14 +318,16 @@ final class LemelsonResetReminders {
         expiresAt: Date,
         isCurrent: @escaping @MainActor () -> Bool)
     {
+        let lead = stage >= 60 ? "\(stage / 60) h" : "\(stage) min"
         AppNotifications.shared.post(
             idPrefix: "reset-credit-reminder",
             title: title,
-            body: "\(name) · Expires within \(stage) min. Open Usage for details.",
+            body: "\(name) · Expires within \(lead). Open Usage for details.",
             categoryIdentifier: provider.categoryIdentifier,
             isCurrent: { [weak self] in
                 self?.enabled == true
-                    && LemelsonResetReminderStage.minutes(remaining: expiresAt.timeIntervalSinceNow) == stage
+                    && LemelsonResetReminderStage
+                    .notificationMinutes(remaining: expiresAt.timeIntervalSinceNow) == stage
                     && isCurrent()
             })
     }
@@ -331,7 +345,7 @@ final class LemelsonResetReminders {
                     self.render(controller: controller, now: Date())
                 }))
         } else if self.applying == nil, let offer = self.codex.offer,
-                  let stage = LemelsonResetReminderStage.minutes(
+                  let stage = LemelsonResetReminderStage.panelMinutes(
                       remaining: offer.credit.expiresAt.timeIntervalSince(now))
         {
             let hasAutomaticWarning = self.automaticEnabled && offer.credit.inventoryIDs.count == 1
@@ -358,7 +372,7 @@ final class LemelsonResetReminders {
                 }))
         }
         if let offer = self.claude,
-           let stage = LemelsonResetReminderStage.minutes(remaining: offer.expiresAt.timeIntervalSince(now))
+           let stage = LemelsonResetReminderStage.panelMinutes(remaining: offer.expiresAt.timeIntervalSince(now))
         {
             rows.append(ResetReminderRow(
                 id: offer.key, title: "Claude · \(offer.accountName)",
@@ -511,7 +525,7 @@ extension StatusItemController {
         let inventories = [primary?.codexResetCredits] + records.map(\.snapshot?.codexResetCredits)
         guard inventories.contains(where: { inventory in
             inventory?.availableInventory(at: now).nextExpiringCredit?.expiresAt.map {
-                LemelsonResetReminderStage.minutes(remaining: $0.timeIntervalSince(now)) != nil
+                LemelsonResetReminderStage.tracks(remaining: $0.timeIntervalSince(now))
             } == true
         }) else { return nil }
         let accounts = self.store.codexVisibleAccountProjectionWithCurrentManagedAuth().visibleAccounts
@@ -528,7 +542,7 @@ extension StatusItemController {
               ids.count == inventory.count,
               let credit = inventory.nextExpiringCredit,
               let expiresAt = credit.expiresAt,
-              LemelsonResetReminderStage.minutes(remaining: expiresAt.timeIntervalSince(now)) != nil
+              LemelsonResetReminderStage.tracks(remaining: expiresAt.timeIntervalSince(now))
         else { return nil }
         return .init(account: account, credit: .init(id: credit.id, expiresAt: expiresAt, inventoryIDs: ids))
     }
@@ -561,7 +575,7 @@ extension StatusItemController {
         return state.accounts.flatMap { account in
             UsageClaudeFacts.availableCredits(for: account, now: now).compactMap { credit in
                 guard let timestamp = credit.expiresAt,
-                      LemelsonResetReminderStage.minutes(remaining: timestamp - now.timeIntervalSince1970) != nil
+                      LemelsonResetReminderStage.tracks(remaining: timestamp - now.timeIntervalSince1970)
                 else { return nil as LemelsonResetReminders.ClaudeOffer? }
                 return LemelsonResetReminders.ClaudeOffer(
                     key: LemelsonResetReminders.key(

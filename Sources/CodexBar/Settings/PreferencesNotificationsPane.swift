@@ -48,8 +48,8 @@ struct NotificationsPane: View {
                 Toggle(isOn: self.$resetRemindersEnabled) {
                     SettingsRowLabel(
                         "Reset credit reminders",
-                        subtitle: "Codex and Claude reminders appear on screen and in Notification Center " +
-                            "at 60, 30, 15 and 5 minutes before a credit expires.")
+                        subtitle: "Get Codex and Claude notifications 24, 8, 2 and 1 hours before expiry, " +
+                            "then 30 and 15 minutes before. The on-screen panel appears in the last hour.")
                 }
 
                 Toggle(isOn: self.$automaticResetEnabled) {

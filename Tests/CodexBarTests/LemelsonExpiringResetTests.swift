@@ -5,31 +5,46 @@ import Testing
 
 struct LemelsonExpiringResetTests {
     @Test(arguments: [
-        (3601.0, nil), (3600, 60), (1801, 60), (1800, 30), (900, 15), (300, 5), (0, nil),
+        (86401.0, nil), (86400, 1440), (28801, 1440), (28800, 480),
+        (7200, 120), (3600, 60), (1800, 30), (900, 15), (301, 15), (300, nil), (0, nil),
     ] as [(TimeInterval, Int?)])
-    func stage(_ remaining: TimeInterval, _ expected: Int?) {
-        #expect(LemelsonResetReminderStage.minutes(remaining: remaining) == expected)
+    func notificationStage(_ remaining: TimeInterval, _ expected: Int?) {
+        #expect(LemelsonResetReminderStage.notificationMinutes(remaining: remaining) == expected)
+    }
+
+    @Test
+    func notificationTrackingDoesNotShowAnEarlyPanelOrHideTheFinalWindow() {
+        #expect(LemelsonResetReminderStage.tracks(remaining: 86400))
+        #expect(!LemelsonResetReminderStage.tracks(remaining: 86401))
+        #expect(LemelsonResetReminderStage.panelMinutes(remaining: 3601) == nil)
+        #expect(LemelsonResetReminderStage.panelMinutes(remaining: 3600) == 60)
+        #expect(LemelsonResetReminderStage.tracks(remaining: 300))
+        #expect(LemelsonResetReminderStage.panelMinutes(remaining: 300) == 15)
     }
 
     @Test
     func notificationStagesAreRecordedPerCreditAndOnlyMoveForward() {
-        let expiry = Date(timeIntervalSince1970: 10000)
+        let expiry = Date(timeIntervalSince1970: 100_000)
         var receipts: [String: Double] = ["expired": 5000]
         func claim(_ key: String, remaining: TimeInterval) -> Int? {
             LemelsonResetReminderStage.claimNotification(
                 for: key, expiresAt: expiry, now: expiry.addingTimeInterval(-remaining), receipts: &receipts)
         }
-        #expect(claim("codex", remaining: 3601) == nil)
+        #expect(claim("codex", remaining: 86401) == nil)
+        #expect(claim("codex", remaining: 86400) == 1440)
+        #expect(claim("codex", remaining: 28800) == 480)
+        #expect(claim("codex", remaining: 7200) == 120)
         #expect(claim("codex", remaining: 3600) == 60)
         #expect(receipts["expired"] == nil)
         #expect(claim("codex", remaining: 3595) == nil)
         #expect(claim("codex", remaining: 1800) == 30)
         #expect(claim("codex", remaining: 900) == 15)
-        #expect(claim("codex", remaining: 300) == 5)
+        #expect(claim("codex", remaining: 300) == nil)
         #expect(claim("codex", remaining: 295) == nil)
         #expect(claim("claude", remaining: 900) == 15)
         #expect(claim("claude", remaining: 1800) == nil)
         #expect(claim("claude", remaining: 0) == nil)
+        #expect(claim("late-claude", remaining: 300) == nil)
     }
 
     @Test
@@ -40,6 +55,12 @@ struct LemelsonExpiringResetTests {
             firstShown: now, expiresAt: expiry, availableCredits: 1, now: now))
         #expect(LemelsonResetReminderStage.canApplyAutomatically(
             firstShown: now.addingTimeInterval(-60), expiresAt: expiry, availableCredits: 1, now: now))
+        #expect(LemelsonResetReminderStage.canApplyAutomatically(
+            firstShown: now.addingTimeInterval(-60), expiresAt: now.addingTimeInterval(300),
+            availableCredits: 1, now: now))
+        #expect(!LemelsonResetReminderStage.canApplyAutomatically(
+            firstShown: now.addingTimeInterval(-60), expiresAt: now.addingTimeInterval(301),
+            availableCredits: 1, now: now))
         #expect(!LemelsonResetReminderStage.canApplyAutomatically(
             firstShown: now.addingTimeInterval(-59), expiresAt: expiry, availableCredits: 1, now: now))
         #expect(!LemelsonResetReminderStage.canApplyAutomatically(
