@@ -507,8 +507,12 @@ public struct UsageLimitDetailPanelView: View {
         }
         if let capacity = self.account.rates?[self.kind.rawValue]?.usdPer100, capacity > 0 {
             // The rate comes from past windows. When this window's own dollars per percent differ a lot, both
-            // are named, so "$12 at 89%" next to "100% ≈ $9.3" is not left unexplained.
-            let own = spent.flatMap { self.used >= 10 ? $0 / self.used * 100 : nil }
+            // are named, so "$12 at 89%" next to "100% ≈ $9.3" is not left unexplained. Only a window that is
+            // all this Mac's use measures that on its own: with others or an unsplit part in the reading,
+            // spent / used would price their part at this Mac's dollars (a week 86 % unsplit read as a
+            // seventh of the measured rate, 1 Dec 2026).
+            let allMine = self.window.split.map { $0.othersPct + $0.unknownPct <= max(1, 0.05 * self.used) } ?? true
+            let own = spent.flatMap { self.used >= 10 && allMine ? $0 / self.used * 100 : nil }
             if let own, abs(own - capacity) / capacity > 0.3 {
                 facts.append("100% of this limit ≈ \(UsageFormat.usd(capacity)) at API prices, measured on past "
                     + "windows; this window works out to ≈ \(UsageFormat.usd(own)).")
