@@ -39,19 +39,23 @@ public struct UsageLimitCardStyle: Sendable {
     public let initials: String
     /// Draws the tinted border and the dot after the name: the Claude account signed in now.
     public let active: Bool
+    /// Muted monochrome card for unavailable accounts (e.g. sign-in rejected / account on hold).
+    public let muted: Bool
 
     public init(
         tint: Color,
         washTint: Color? = nil,
         lightHeaderInk: Color? = nil,
         initials: String,
-        active: Bool = false)
+        active: Bool = false,
+        muted: Bool = false)
     {
         self.tint = tint
         self.washTint = washTint ?? tint
         self.lightHeaderInk = lightHeaderInk
         self.initials = initials
         self.active = active
+        self.muted = muted
     }
 }
 
@@ -249,7 +253,9 @@ public struct UsageLimitCardHeader: View {
     }
 
     public var body: some View {
-        let titleInk = self.lightInk.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary)
+        let titleInk: AnyShapeStyle = self.style.muted
+            ? AnyShapeStyle(.secondary)
+            : (self.lightInk.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary))
         let secondaryInk = self.lightInk.map { AnyShapeStyle($0.opacity(0.76)) } ?? AnyShapeStyle(.secondary)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
@@ -264,7 +270,7 @@ public struct UsageLimitCardHeader: View {
                     .foregroundStyle(titleInk)
                     .lineLimit(1)
                     .layoutPriority(2)
-                if self.style.active {
+                if self.style.active && !self.style.muted {
                     Circle().fill(self.style.tint).frame(width: 6, height: 6).accessibilityHidden(true)
                 }
                 Spacer(minLength: 4)
@@ -276,11 +282,12 @@ public struct UsageLimitCardHeader: View {
                     }
                     if let status {
                         Text(status)
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(.system(size: 9.5, weight: self.style.muted ? .semibold : .medium))
+                            .foregroundStyle(self.style.muted ? AnyShapeStyle(UsagePalette.paceBad) : secondaryInk)
                             .truncationMode(.tail)
                             .accessibilityLabel(self.statusAccessibilityLabel ?? status)
                     }
-                    if let age = Self.ageText(measuredAt: self.measuredAt, now: self.now) {
+                    if !self.style.muted, let age = Self.ageText(measuredAt: self.measuredAt, now: self.now) {
                         Label(age, systemImage: "clock.arrow.circlepath")
                             .font(.system(size: 9.5, weight: .regular))
                             .layoutPriority(1)
@@ -292,13 +299,19 @@ public struct UsageLimitCardHeader: View {
             if let note {
                 Text(note.text)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(note.isWarning ? AnyShapeStyle(UsagePalette.warning) : secondaryInk)
+                    .foregroundStyle(note.isWarning ? AnyShapeStyle(self.style.muted ? UsagePalette.paceBad : UsagePalette.warning) : secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background { UsageLimitCardWash.header(self.style.washTint, scheme: self.scheme) }
+        .background {
+            if self.style.muted {
+                self.style.washTint.opacity(self.scheme == .dark ? 0.24 : 0.18)
+            } else {
+                UsageLimitCardWash.header(self.style.washTint, scheme: self.scheme)
+            }
+        }
         .modifier(UsageLimitCardSlice(style: self.style, width: self.width, first: true, last: !self.hasLimits))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(self.accessibilitySummary)

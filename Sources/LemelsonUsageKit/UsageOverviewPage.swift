@@ -290,34 +290,36 @@ extension UsageOverviewSpend {
         case .claude:
             let accounts = state.claudeLimitAccounts
             let counted = accounts.filter { !$0.isUnavailable }
+            let countedLimits = counted.filter { !$0.isAuthUnavailable }
             let unavailable = counted.isEmpty
                 ? (accounts.first?.unavailableNote ?? "No Claude accounts in the summary.")
                 : nil
             let fallback24h = counted.reduce(0) { $0 + ($1.usd24h ?? $1.usdToday ?? 0) }
             let usd24h = usesRolling24h ? (reported?.usd ?? fallback24h) : today
-            // The tightest weekly limit of the accounts that have a reading of the current window.
-            let readings = counted.compactMap { account -> (UsagePanelState.Account, WeeklyStatus)? in
+            // The tightest weekly limit of the available accounts that have a reading of the current window.
+            let readings = countedLimits.compactMap { account -> (UsagePanelState.Account, WeeklyStatus)? in
                 Self.weeklyStatus(account.window(.week), now: now).map { (account, $0) }
             }
             let tightest = readings.min { $0.1.urgency < $1.1.urgency }
             let status: String = tightest.map { entry in
-                counted.count > 1 ? "\(entry.0.displayName) · \(entry.1.text)" : entry.1.text
+                countedLimits.count > 1 ? "\(entry.0.displayName) · \(entry.1.text)" : entry.1.text
             } ?? "—"
             let limits = accounts.map { account -> ProviderSummary.Limit in
-                let window = account.window(.week)
+                let hideLimits = account.isUnavailable || account.isAuthUnavailable
+                let window = hideLimits ? nil : account.window(.week)
                 let verdict = window.map { UsageLimitVerdict(window: $0, now: now) } ?? .unknown
-                let detail: String? = account.unavailableNote ?? account.pauseStatus
+                let detail: String? = account.unavailableNote ?? account.authUnavailableNote ?? account.pauseStatus
                     ?? window.flatMap { window in
                         window.rolled == true ? "New window" : window.resetsAt.map { UsageFormat.reset($0, now: now) }
                     }
                 return ProviderSummary.Limit(
                     id: account.id,
                     name: account.displayName,
-                    usedPct: account.isUnavailable ? nil : window?.pct,
-                    verdict: account.isUnavailable ? "—" : verdict.text,
-                    tone: Self.tone(verdict),
+                    usedPct: hideLimits ? nil : window?.pct,
+                    verdict: account.isAuthUnavailable ? "Unavailable" : (account.isUnavailable ? "—" : verdict.text),
+                    tone: account.isAuthUnavailable ? .bad : Self.tone(verdict),
                     detail: detail,
-                    split: account.isUnavailable ? nil : window.flatMap { .init(window: $0, sources: .split) })
+                    split: hideLimits ? nil : window.flatMap { .init(window: $0, sources: .split) })
             }
             let count = state.accounts.count
             let subtitle: String = if !counted.isEmpty, counted.count < accounts.count {

@@ -311,6 +311,103 @@ struct AntigravityQuotaHistoryTests {
         #expect(session.latestCapturedAt == hour.addingTimeInterval(10 * 60))
     }
 
+    @MainActor
+    @Test
+    func `identity free snapshot never overwrites previous scoped account history`() async throws {
+        let store = UsageStorePlanUtilizationTests.makeStore()
+        let firstAt = self.now
+        let alphaSession = RateWindow(
+            usedPercent: 35.86, windowMinutes: 300, resetsAt: firstAt.addingTimeInterval(2800), resetDescription: nil)
+        let alphaWeekly = RateWindow(
+            usedPercent: 31.75,
+            windowMinutes: 10080,
+            resetsAt: firstAt.addingTimeInterval(500_000),
+            resetDescription: nil)
+        let alphaSnapshot = UsageSnapshot(
+            primary: alphaSession,
+            secondary: alphaWeekly,
+            extraRateWindows: [
+                .init(id: "antigravity-quota-summary-gemini-5h", title: "Gemini 5-hour", window: alphaSession),
+                .init(id: "antigravity-quota-summary-gemini-weekly", title: "Gemini weekly", window: alphaWeekly),
+            ],
+            updatedAt: firstAt,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: "alpha@example.com",
+                accountOrganization: nil,
+                loginMethod: "Google AI Ultra"))
+        await store.recordPlanUtilizationHistorySample(
+            provider: .antigravity, snapshot: alphaSnapshot, now: firstAt)
+
+        let alphaKey = try #require(UsageStore.planUtilizationIdentityAccountKey(
+            provider: .antigravity, snapshot: alphaSnapshot))
+        let beforeSwitch = try #require(store.planUtilizationHistory[.antigravity]?.histories(for: alphaKey))
+        #expect(beforeSwitch.first(where: { $0.name == .session })?.entries.last?.usedPercent == 35.86)
+        #expect(beforeSwitch.first(where: { $0.name == .weekly })?.entries.last?.usedPercent == 31.75)
+
+        // Simulate switching externally to a fresh account and getting an identity-free `agy -p /usage` snapshot.
+        let secondAt = firstAt.addingTimeInterval(154)
+        let betaSession = RateWindow(
+            usedPercent: 0, windowMinutes: 300, resetsAt: secondAt.addingTimeInterval(5 * 3600), resetDescription: nil)
+        let betaWeekly = RateWindow(
+            usedPercent: 0,
+            windowMinutes: 10080,
+            resetsAt: secondAt.addingTimeInterval(7 * 86400),
+            resetDescription: nil)
+        let identityFreeSnapshot = UsageSnapshot(
+            primary: betaSession,
+            secondary: betaWeekly,
+            extraRateWindows: [
+                .init(id: "antigravity-quota-summary-gemini-5h", title: "Gemini 5-hour", window: betaSession),
+                .init(id: "antigravity-quota-summary-gemini-weekly", title: "Gemini weekly", window: betaWeekly),
+            ],
+            updatedAt: secondAt,
+            identity: nil)
+        await store.recordPlanUtilizationHistorySample(
+            provider: .antigravity, snapshot: identityFreeSnapshot, now: secondAt)
+
+        let afterSwitch = try #require(store.planUtilizationHistory[.antigravity])
+        let alphaHistories = afterSwitch.histories(for: alphaKey)
+        #expect(alphaHistories.first(where: { $0.name == .session })?.entries.count == 1)
+        #expect(alphaHistories.first(where: { $0.name == .session })?.entries.last?.usedPercent == 35.86)
+        #expect(alphaHistories.first(where: { $0.name == .weekly })?.entries.count == 1)
+        #expect(alphaHistories.first(where: { $0.name == .weekly })?.entries.last?.usedPercent == 31.75)
+        #expect(afterSwitch.unscoped.isEmpty)
+    }
+
+    @Test
+    func `antigravity live reading account key never falls back to sticky account`() throws {
+        let identityFree = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            updatedAt: self.now,
+            identity: nil)
+        let keyWithoutIdentity = StatusItemController.lemelsonLiveReadingAccountKey(
+            provider: .antigravity,
+            snapshot: identityFree,
+            selectedTokenAccount: nil,
+            fallbackAccountKey: { "stale-previous-account-key" })
+        #expect(keyWithoutIdentity == nil)
+
+        let identified = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            updatedAt: self.now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: "beta@example.com",
+                accountOrganization: nil,
+                loginMethod: nil))
+        let expectedBetaKey = try #require(UsageStore.planUtilizationIdentityAccountKey(
+            provider: .antigravity, snapshot: identified))
+        let keyWithIdentity = StatusItemController.lemelsonLiveReadingAccountKey(
+            provider: .antigravity,
+            snapshot: identified,
+            selectedTokenAccount: nil,
+            fallbackAccountKey: { "stale-previous-account-key" })
+        #expect(keyWithIdentity == expectedBetaKey)
+    }
+
     private func poolSnapshot() -> UsageSnapshot {
         UsageSnapshot(
             primary: .init(usedPercent: 82, windowMinutes: nil, resetsAt: self.now, resetDescription: nil),

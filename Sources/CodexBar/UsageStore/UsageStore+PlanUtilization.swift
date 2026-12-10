@@ -302,6 +302,15 @@ extension UsageStore {
             var providerBuckets = self.planUtilizationHistory[provider.instanceID] ?? PlanUtilizationHistoryBuckets()
             let originalProviderBuckets = providerBuckets
             let preferredAccount = account ?? self.settings.effectiveSelectedTokenAccount(for: provider)
+            // lemelson: never attribute an identity-free Antigravity snapshot (e.g. `agy -p /usage` without
+            // a verified active email, or a mid-switch race) to the previous sticky account.
+            if provider == .antigravity,
+               preferredAccount == nil,
+               Self.planUtilizationIdentityAccountKey(provider: provider, snapshot: snapshot) == nil,
+               !providerBuckets.accounts.isEmpty
+            {
+                return
+            }
             let accountKey = self.resolvePlanUtilizationAccountKey(
                 provider: provider,
                 snapshot: snapshot,

@@ -244,6 +244,8 @@ extension StatusItemController {
         } else if provider == .codex, let mode, LemelsonModeTab.codex.modes.contains(mode) {
             // "codex:spend": the Codex tab's own mode ("codex" alone keeps the one it was left in).
             LemelsonModeStore.codex.mode = mode
+        } else if provider == .antigravity, let mode, LemelsonModeTab.antigravity.modes.contains(mode) {
+            LemelsonModeStore.antigravity.mode = mode
         }
         return true
     }

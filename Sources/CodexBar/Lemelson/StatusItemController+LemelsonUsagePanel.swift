@@ -36,9 +36,11 @@ enum LemelsonPanelMode: String, CaseIterable {
         switch (self, tab) {
         case (.limits, .claude): "Limits of every account: your share, others, pace"
         case (.limits, .codex): "Limits and credits of every Codex account"
+        case (.limits, .antigravity): "Limits of every Antigravity account"
         case (.limits, .overview): "Weekly limits of every account, you against others"
         case (.spend, .claude): "Your Claude Code spend on this Mac"
         case (.spend, .codex): "Your Codex spend on this Mac, by account and model"
+        case (.spend, .antigravity): "Your Antigravity spend on this Mac, by account and model"
         case (.spend, .overview): "What every subscription costs at API prices"
         case (.value, _): "What the plan is worth at API prices"
         }
@@ -63,6 +65,7 @@ enum LemelsonPanelMode: String, CaseIterable {
 enum LemelsonModeTab: String {
     case claude
     case codex
+    case antigravity
     /// Overview: Limits and Spend. `defaults write com.steipete.codexbar lemelsonOverviewLimits off` brings
     /// back the Spend-only Overview without a mode row.
     case overview
@@ -72,6 +75,7 @@ enum LemelsonModeTab: String {
         switch self {
         case .claude: .claude
         case .codex: .codex
+        case .antigravity: .antigravity
         case .overview: nil
         }
     }
@@ -150,6 +154,8 @@ final class LemelsonModeStore {
         tab: .claude, lastModeKey: "lemelsonPanelLastMode", pinnedModeKey: "lemelsonPanelDefaultMode")
     static let codex = LemelsonModeStore(
         tab: .codex, lastModeKey: "lemelsonCodexLastMode", pinnedModeKey: "lemelsonCodexDefaultMode")
+    static let antigravity = LemelsonModeStore(
+        tab: .antigravity, lastModeKey: "lemelsonAntigravityLastMode", pinnedModeKey: "lemelsonAntigravityDefaultMode")
     static let overview = LemelsonModeStore(
         tab: .overview, lastModeKey: UsageOverviewMode.defaultsKey, pinnedModeKey: "lemelsonOverviewDefaultMode")
 
@@ -157,6 +163,7 @@ final class LemelsonModeStore {
         switch tab {
         case .claude: self.claude
         case .codex: self.codex
+        case .antigravity: self.antigravity
         case .overview: self.overview
         }
     }
@@ -585,8 +592,10 @@ extension StatusItemController {
         let showsResetCredits = !self.settings.hiddenUsageItemIDs(for: .claude).contains(.claudeResetCredits)
         for (index, account) in state.claudeLimitAccounts.enumerated() {
             let style = UsageLimitCardStyle(account: account, in: state)
-            let windows = account.visibleWindows
-            let extras = UsageClaudeFacts.extras(
+            // Hide stale limit bars and reset actions when the server rejected this account's sign-in so
+            // unavailable/on-hold accounts never look usable.
+            let windows = account.isAuthUnavailable ? [] : account.visibleWindows
+            let extras = account.isAuthUnavailable ? [] : UsageClaudeFacts.extras(
                 for: account,
                 now: now,
                 showsResetCredits: showsResetCredits,
@@ -602,7 +611,7 @@ extension StatusItemController {
                 id: "lemelsonHeader-\(index)",
                 width: width,
                 heightCacheScope: "lemelson-claude-card-header-\(account.uuid)",
-                heightCacheFingerprint: "\(stamp):\(ageBucket):\(hasBody)",
+                heightCacheFingerprint: "\(stamp):\(ageBucket):\(hasBody):\(account.isAuthUnavailable)",
                 layout: .joined))
             for (windowIndex, (kind, window)) in windows.enumerated() {
                 let id = "\(Self.lemelsonLimitRowPrefix)\(index)-\(kind.rawValue)"
@@ -1023,8 +1032,8 @@ extension StatusItemController {
                 session.mode = session.startMode
                 changed = true
             }
-            // The Codex tab and Overview return to their own start modes the same way.
-            for store in [LemelsonModeStore.codex, .overview] where store.mode != store.startMode {
+            // The Codex, Antigravity and Overview tabs return to their own start modes the same way.
+            for store in [LemelsonModeStore.codex, .antigravity, .overview] where store.mode != store.startMode {
                 store.mode = store.startMode
                 changed = true
             }
@@ -1247,6 +1256,22 @@ extension StatusItemController {
             let id = uuid?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             self.lemelsonCodexSystemAccountDidSwitch(
                 to: id?.isEmpty == false ? id : nil, source: "Claude Switcher", rebuild: false)
+        } else if provider == "antigravity" {
+            let id = uuid?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let now = Date()
+            LemelsonProviderPageState.antigravity.noteSystemAccountSwitch(
+                active: id?.isEmpty == false ? id : nil, system: nil, at: now)
+            LemelsonProviderPageState.antigravity.lastRefreshRequest = now
+            self.lemelsonDropCachedContent(of: .antigravity)
+            self.lemelsonDropCachedOverviewContent()
+            if !SettingsStore.isRunningTests {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await ProviderInteractionContext.$current.withValue(.background) {
+                        await self.store.refreshProvider(.antigravity, coalesceIfRefreshing: true)
+                    }
+                }
+            }
         }
         session.activeSwitchToken = token
         session.renderedStateDate = nil
@@ -1277,6 +1302,10 @@ extension StatusItemController {
             self.settings.invalidateCodexAccountReconciliationSnapshotCache()
             LemelsonProviderPageState.codex.warmRows.removeAll()
             self.lemelsonDropCachedContent(of: .codex)
+        } else if provider == "antigravity" {
+            LemelsonProviderPageState.antigravity.warmRows.removeAll()
+            self.lemelsonDropCachedContent(of: .antigravity)
+            self.lemelsonDropCachedOverviewContent()
         }
         session.activeSwitchToken = nil
         session.switchCollectorRunning = false

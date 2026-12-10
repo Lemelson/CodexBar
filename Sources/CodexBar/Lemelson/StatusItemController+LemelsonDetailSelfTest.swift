@@ -822,8 +822,11 @@ extension StatusItemController {
         let row: (String) -> () -> NSMenuItem? = { [weak menu] id in
             { menu?.items.first { ($0.representedObject as? String) == id } }
         }
+        let prefixed: (String, String) -> () -> NSMenuItem? = { [weak menu] start, end in
+            { menu?.items.first { ($0.representedObject as? String).map { $0.hasPrefix(start) && $0.hasSuffix(end) } ?? false } }
+        }
         at(8.0, [(0, { tools.describeRows(prefixes: [antigravity.idPrefix, antigravity.limitRowPrefix], label: "antigravity") })])
-        at(8.1, hover("Antigravity plan worth", row(antigravity.idPrefix + "value")))
+        at(8.1, hover("Antigravity 7d", prefixed(antigravity.limitRowPrefix, "-7d")))
         at(8.8, hover("cache", cacheRow))
         at(9.5, hover("Status Page", statusRow))
         at(10.4, [(0, { tools.key(right: false, "left, to Claude Value") })])
@@ -837,9 +840,6 @@ extension StatusItemController {
         // Codex Limits: the active account's two limit rows (the detail panel morphs between them), its card
         // facts with a detail (credits, limit reset credits, when CodexBar has them), the cache row and the
         // rows around them.
-        let prefixed: (String, String) -> () -> NSMenuItem? = { [weak menu] start, end in
-            { menu?.items.first { ($0.representedObject as? String).map { $0.hasPrefix(start) && $0.hasSuffix(end) } ?? false } }
-        }
         at(14.9, [(0, { tools.describeRows(prefixes: [codex.idPrefix, codex.limitRowPrefix], label: "codex") })])
         at(15.0, hover("Codex 5h", prefixed(codex.limitRowPrefix, "-5h")))
         at(15.7, hover("Codex 7d", prefixed(codex.limitRowPrefix, "-7d")))

@@ -179,7 +179,7 @@ extension StatusItemController {
         // then never shows another percent or another name than the Codex tab.
         let codex = LemelsonProviderPageState.codex
         let built = UsageOverviewPage(
-            state: self.lemelsonCodexStateWithSystemAccount(state),
+            state: self.lemelsonAntigravityStateWithSwitchOverride(self.lemelsonCodexStateWithSystemAccount(state)),
             now: Date(),
             width: width,
             detailWidth: UsageHoverPanelController.panelWidth,

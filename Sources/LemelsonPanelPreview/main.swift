@@ -221,11 +221,11 @@ struct PreviewRoot: View {
                     }
                 }
             }
-            if self.only == "pages" || self.only == "antigravity" {
-                self.card(width: self.menuWidth) { self.providerPage(.antigravity, self.antigravity) }
+            if let mode = self.antigravityMode {
+                self.card(width: self.menuWidth) { self.multiAccountPage(.antigravity, self.antigravity, mode: mode) }
             }
             if let mode = self.codexMode {
-                self.card(width: self.menuWidth) { self.codexPage(self.codex, mode: mode) }
+                self.card(width: self.menuWidth) { self.multiAccountPage(.codex, self.codex, mode: mode) }
             }
             if self.only == "antigravity-details" {
                 self.providerDetails(.antigravity, self.antigravity)
@@ -292,6 +292,15 @@ struct PreviewRoot: View {
         return only.split(separator: ",").contains { $0 == name }
     }
 
+    private var antigravityMode: UsageCodexMode? {
+        switch self.only {
+        case "antigravity", "pages", "antigravity-limits": .limits
+        case "antigravity-spend": .spend
+        case "antigravity-value": .value
+        default: nil
+        }
+    }
+
     /// The Codex mode `--only` asks for ("codex" and "pages": Limits).
     private var codexMode: UsageCodexMode? {
         switch self.only {
@@ -302,12 +311,14 @@ struct PreviewRoot: View {
         }
     }
 
-    /// The Codex tab in one mode as the menu stacks it: the mode row, the page's rows (separators where a row
-    /// asks for one; the footer's gives way to the line rows), the cache row, then the menu's own rows.
-    @ViewBuilder private func codexPage(_ state: UsagePanelState?, mode: UsageCodexMode) -> some View {
+    /// A multi-account provider tab (Codex or Antigravity) in one mode as the menu stacks it.
+    @ViewBuilder private func multiAccountPage(_ spec: UsageProviderSpec, _ state: UsagePanelState?, mode: UsageCodexMode) -> some View {
         if let state,
            let page = UsageCodexPage(
+               spec: spec,
                state: state, now: self.now, width: self.menuWidth, detailWidth: self.panelWidth, mode: mode,
+               showsCredits: spec.key == .codex,
+               showsResetCredits: spec.key == .codex,
                clock: { [now = self.now] in now })
         {
             ModeChips(selected: mode.rawValue.capitalized)
@@ -329,8 +340,12 @@ struct PreviewRoot: View {
                 }
                 MenuSeparator()
             }
-            MockMenuItem(title: "Buy Credits…", width: self.menuWidth)
-            MockMenuItem(title: "Usage Dashboard", width: self.menuWidth)
+            if spec.key == .codex {
+                MockMenuItem(title: "Buy Credits…", width: self.menuWidth)
+                MockMenuItem(title: "Usage Dashboard", width: self.menuWidth)
+            } else {
+                MockMenuItem(title: "Add Account…", width: self.menuWidth)
+            }
             MockMenuItem(title: "Status Page", width: self.menuWidth)
                 .padding(.bottom, 5)
         }
@@ -581,8 +596,8 @@ struct PreviewRoot: View {
         Divider()
         ForEach(state.claudeLimitAccounts) { account in
             let style = UsageLimitCardStyle(account: account, in: state)
-            let windows = account.visibleWindows
-            let extras = UsageClaudeFacts.extras(for: account, now: self.now)
+            let windows = account.isAuthUnavailable ? [] : account.visibleWindows
+            let extras = account.isAuthUnavailable ? [] : UsageClaudeFacts.extras(for: account, now: self.now)
             UsageLimitCardHeader(
                 account: account,
                 style: style,

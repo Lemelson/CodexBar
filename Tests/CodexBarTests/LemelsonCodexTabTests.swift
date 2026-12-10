@@ -138,7 +138,7 @@ struct LemelsonCodexTabTests {
         // From the left a tab opens in its first mode, from the right in its last.
         #expect(StatusItemController.lemelsonLandingMode(.next) == .limits)
         #expect(StatusItemController.lemelsonLandingMode(.previous) == .value)
-        // Overview and Antigravity have no modes.
+        // Overview has no modes; Antigravity uses stock tab under tests until summary data enables modes.
         #expect(StatusItemController.lemelsonPageKey(selection: .overview) == "overview")
         #expect(StatusItemController.lemelsonPageKey(selection: .provider(UsageProvider.antigravity.instanceID))
             == "antigravity")
@@ -148,7 +148,7 @@ struct LemelsonCodexTabTests {
         #expect(codexPage.isShown(onPage: "codex"))
         #expect(!codexPage.isShown(onPage: "claude:spend"))
         #expect(codexPage.pageKey(mode: .value) == "codex:value")
-        #expect(LemelsonProviderPageState.antigravity.pageKey(mode: .spend) == "antigravity")
+        #expect(LemelsonProviderPageState.antigravity.pageKey(mode: .spend) == "antigravity:spend")
         #expect(LemelsonProviderPageState.state(forPageKey: "codex:limits") === codexPage)
     }
 
@@ -609,9 +609,9 @@ struct LemelsonCodexTabTests {
         }
         let visible = [account("a"), account("b")]
         #expect(!StatusItemController.lemelsonCodexAccountMissingFreshRead(
-            visible: visible, records: [record("a", age: 10), record("b", age: 90)], now: Self.now))
+            visible: visible, records: [record("a", age: 10), record("b", age: 30)], now: Self.now))
         #expect(StatusItemController.lemelsonCodexAccountMissingFreshRead(
-            visible: visible, records: [record("a", age: 10), record("b", age: 600)], now: Self.now))
+            visible: visible, records: [record("a", age: 10), record("b", age: 90)], now: Self.now))
         #expect(StatusItemController.lemelsonCodexAccountMissingFreshRead(
             visible: visible, records: [record("a", age: 10)], now: Self.now))
     }

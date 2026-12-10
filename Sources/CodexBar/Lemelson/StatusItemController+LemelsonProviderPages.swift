@@ -30,6 +30,12 @@ import SwiftUI
 // `defaults write com.steipete.codexbar lemelsonAntigravityPage stock` (or `lemelsonCodexPage stock`) brings
 // the stock tab back (next menu build, no restart).
 
+enum LemelsonCodexRefreshContext {
+    /// Set during a menu-open refresh so inactive Codex accounts bypass the 30-minute background throttle
+    /// without triggering interactive Keychain/WebKit prompts from `.userInitiated`.
+    @TaskLocal static var forceInactiveAccounts = false
+}
+
 extension Notification.Name {
     /// Posted in-process right after CodexBar's "System Account" switch has written the new account
     /// (`CodexAccountPromotionService`), before its own refresh: the fork's Codex page follows at once.
@@ -42,7 +48,8 @@ final class LemelsonProviderPageState {
         spec: .antigravity,
         provider: .antigravity,
         defaultsKey: "lemelsonAntigravityPage",
-        writer: .antigravity)
+        writer: .antigravity,
+        modes: .antigravity)
     static let codex = LemelsonProviderPageState(
         spec: .codex,
         provider: .codex,
@@ -241,7 +248,7 @@ extension StatusItemController {
         let warm = self.lemelsonTakeWarmProviderRows(page, width: context.menuWidth)
         if let modes = page.modes {
             // The tab's own mode row and pin, as on the Claude tab.
-            let tab: LemelsonModeTab = .codex
+            let tab: LemelsonModeTab = modes.tab
             let capture = captureMenu ?? menu
             let switcher = NSMenuItem()
             switcher.view = LemelsonModeSwitcherView(
@@ -321,6 +328,7 @@ extension StatusItemController {
             let hidden = self.settings.hiddenUsageItemIDs(for: .codex)
             let hidesPersonalInfo = self.settings.hidePersonalInfo
             guard let built = UsageCodexPage(
+                spec: .codex,
                 state: self.lemelsonCodexStateWithSystemAccount(state),
                 now: now,
                 width: width,
@@ -332,6 +340,24 @@ extension StatusItemController {
                 showsResetCredits: !hidden.contains(.codexResetCredits),
                 privateNames: hidesPersonalInfo ? self.lemelsonCodexPrivateNames() : nil,
                 resetActions: { self.lemelsonCodexResetActions(for: $0, name: $1) })
+            else { return nil }
+            rows = built.rows
+            lineRows = built.lineRows
+            chartDay = built.chartDayDetail
+            chartRowID = page.spec.idPrefix + "spend-summary"
+        } else if page.provider == .antigravity {
+            let hidesPersonalInfo = self.settings.hidePersonalInfo
+            guard let built = UsageCodexPage(
+                spec: .antigravity,
+                state: self.lemelsonAntigravityStateWithSwitchOverride(state),
+                now: now,
+                width: width,
+                detailWidth: detailWidth,
+                mode: mode.codexMode,
+                refreshing: refreshing,
+                showsCredits: false,
+                showsResetCredits: false,
+                privateNames: hidesPersonalInfo ? [:] : nil)
             else { return nil }
             rows = built.rows
             lineRows = built.lineRows
@@ -444,6 +470,20 @@ extension StatusItemController {
         return state
     }
 
+    /// The summary with a just-switched Antigravity account marked active until the next collector summary.
+    func lemelsonAntigravityStateWithSwitchOverride(_ state: UsagePanelState) -> UsagePanelState {
+        guard let id = LemelsonProviderPageState.antigravity.switchOverrideID(forSummaryAt: state.generatedAt),
+              var block = state.antigravity,
+              block.accounts.contains(where: { $0.account.uuid.lowercased() == id })
+        else { return state }
+        for index in block.accounts.indices {
+            block.accounts[index].account.active = block.accounts[index].account.uuid.lowercased() == id
+        }
+        var state = state
+        state.antigravity = block
+        return state
+    }
+
     /// The ChatGPT account id (lowercase) of the account CodexBar sees as the system one (`~/.codex/auth.json`),
     /// else its lowercase e-mail; nil while CodexBar's account list is not loaded.
     func lemelsonCodexSystemAccountID(newerThan generatedAt: Double? = nil) -> String? {
@@ -503,6 +543,23 @@ extension StatusItemController {
     /// the account of the collector's limits.
     func lemelsonAccountKey(_ page: LemelsonProviderPageState) -> String? {
         self.store.planUtilizationHistorySelection(for: page.provider, readOnly: true).accountKey
+    }
+
+    /// Account key to tag a live reading in `<provider>-quota.jsonl`.
+    /// For Antigravity, never fall back to the store's sticky `preferredAccountKey` when the snapshot
+    /// carries no verified identity: after an external switch, an identity-free snapshot would otherwise
+    /// be tagged as the previous account and overwrite its parked limits.
+    nonisolated static func lemelsonLiveReadingAccountKey(
+        provider: UsageProvider,
+        snapshot: UsageSnapshot,
+        selectedTokenAccount: ProviderTokenAccount?,
+        fallbackAccountKey: () -> String?) -> String?
+    {
+        if provider == .antigravity {
+            return UsageStore.planUtilizationAccountKey(provider: .antigravity, account: selectedTokenAccount)
+                ?? UsageStore.planUtilizationIdentityAccountKey(provider: .antigravity, snapshot: snapshot)
+        }
+        return fallbackAccountKey()
     }
 
     // MARK: - Rows rendered ahead of time
@@ -706,14 +763,22 @@ extension StatusItemController {
         var readings: [UsageQuotaLiveReading] = []
         if let snapshot = self.store.snapshot(for: page.provider.instanceID), snapshot.updatedAt != page.lastSnapshotAt {
             page.lastSnapshotAt = snapshot.updatedAt
-            let account = self.lemelsonAccountKey(page)
-            let reading = page.provider == .codex
-                ? Self.lemelsonCodexReading(snapshot, account: account)
-                : Self.lemelsonAntigravityReading(snapshot, account: account)
-            if let reading {
-                readings.append(reading)
+            let account = Self.lemelsonLiveReadingAccountKey(
+                provider: page.provider,
+                snapshot: snapshot,
+                selectedTokenAccount: self.settings.effectiveSelectedTokenAccount(for: page.provider),
+                fallbackAccountKey: { self.lemelsonAccountKey(page) })
+            if page.provider == .antigravity, account == nil {
+                log.notice("\(name, privacy: .public) live: skipped reading without verified account identity")
             } else {
-                log.notice("\(name, privacy: .public) live: no 5-hour or weekly window in the snapshot")
+                let reading = page.provider == .codex
+                    ? Self.lemelsonCodexReading(snapshot, account: account)
+                    : Self.lemelsonAntigravityReading(snapshot, account: account)
+                if let reading {
+                    readings.append(reading)
+                } else {
+                    log.notice("\(name, privacy: .public) live: no 5-hour or weekly window in the snapshot")
+                }
             }
         }
         if page.provider == .codex {
@@ -962,12 +1027,12 @@ extension StatusItemController {
     {
         visible.contains { account in
             guard let updated = records.first(where: { $0.id == account.id })?.snapshot?.updatedAt else { return true }
-            return now.timeIntervalSince(updated) >= 120
+            return now.timeIntervalSince(updated) >= 45
         }
     }
 
-    /// A page is (or may now be) on screen: unless the store fetched its provider in the last two minutes or
-    /// is fetching it now, ask for a fresh reading.
+    /// A page is (or may now be) on screen: unless the store fetched its provider in the last 45 seconds or
+    /// is fetching it now, ask for a fresh reading (bypassing the 30-minute background throttle for inactive Codex accounts).
     func lemelsonProviderPageMayBeShown(in menu: NSMenu) {
         guard menu.supermenu == nil, self.openMenus[ObjectIdentifier(menu)] != nil,
               self.menuCardRenderingEnabledForController,
@@ -976,8 +1041,8 @@ extension StatusItemController {
               !self.store.refreshingProviders.contains(page.provider.instanceID)
         else { return }
         let now = Date()
-        if let last = page.lastRefreshRequest, now.timeIntervalSince(last) < 120 { return }
-        if let updated = self.store.snapshot(for: page.provider.instanceID)?.updatedAt, now.timeIntervalSince(updated) < 120,
+        if let last = page.lastRefreshRequest, now.timeIntervalSince(last) < 45 { return }
+        if let updated = self.store.snapshot(for: page.provider.instanceID)?.updatedAt, now.timeIntervalSince(updated) < 45,
            page.provider != .codex || !self.lemelsonCodexAccountMissingFreshRead(now: now)
         {
             return
@@ -988,7 +1053,9 @@ extension StatusItemController {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await ProviderInteractionContext.$current.withValue(.background) {
-                await self.store.refreshProvider(provider, coalesceIfRefreshing: true)
+                await LemelsonCodexRefreshContext.$forceInactiveAccounts.withValue(provider == .codex) {
+                    await self.store.refreshProvider(provider, coalesceIfRefreshing: true)
+                }
             }
         }
     }

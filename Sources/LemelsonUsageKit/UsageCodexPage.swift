@@ -72,6 +72,7 @@ public struct UsageCodexPage {
 
     public static let spec = UsageProviderSpec.codex
 
+    public let spec: UsageProviderSpec
     public let mode: UsageCodexMode
     public let block: UsageProviderBlock
     /// The accounts in card order (active first), with CodexBar's newer readings merged in.
@@ -85,13 +86,14 @@ public struct UsageCodexPage {
     public let spendDayCatalog: UsageDayDetailCatalog?
     public let detailWidth: CGFloat
 
-    /// Nil when the summary has no Codex block: then the stock tab stays.
+    /// Nil when the summary has no block for `spec`: then the stock tab stays.
     ///   - live: CodexBar's in-memory reads by account id (lowercase); newer ones replace the summary's.
     ///   - showsCredits / showsResetCredits: CodexBar's own settings for those facts.
     ///   - privateNames: CodexBar's "Hide personal info" is on: the name shown for each account id (lowercase),
     ///     e.g. "Account 1"; an account missing from it is "Account <n>" by its place in the summary. Nil: the
     ///     summary's names. Tints stay (they are no personal info); the badge shows the account's number.
     public init?(
+        spec: UsageProviderSpec = .codex,
         state: UsagePanelState,
         now: Date,
         width: CGFloat,
@@ -105,7 +107,7 @@ public struct UsageCodexPage {
         resetActions: (@MainActor (UsagePanelState.Account, String) -> UsageResetActions?)? = nil,
         clock: @escaping @MainActor () -> Date = { Date() })
     {
-        let spec = Self.spec
+        self.spec = spec
         guard let original = spec.block(in: state) else { return nil }
         self.mode = mode
         self.detailWidth = detailWidth
@@ -115,7 +117,7 @@ public struct UsageCodexPage {
         let names = privateNames.map { Self.privateNames(of: original, given: $0) }
         var styles: [String: UsageLimitCardStyle] = [:]
         for (position, entry) in originals.enumerated() where styles[entry.account.uuid] == nil {
-            let style = Self.style(of: entry, position: position, in: original)
+            let style = Self.style(of: entry, position: position, in: original, spec: spec)
             styles[entry.account.uuid] = names?[entry.account.uuid.lowercased()].map { name in
                 UsageLimitCardStyle(
                     tint: style.tint,
@@ -134,12 +136,12 @@ public struct UsageCodexPage {
         self.block = block
         self.entries = entries
         let styleOf: (UsageProviderBlock, Int) -> UsageLimitCardStyle = { entry, position in
-            styles[entry.account.uuid] ?? Self.style(of: entry, position: position, in: block)
+            styles[entry.account.uuid] ?? Self.style(of: entry, position: position, in: block, spec: spec)
         }
         let stamp = Int(state.generatedAt)
         let ageBucket = Int(now.timeIntervalSince1970 / 600)
         let fingerprint = "\(stamp):\(ageBucket)"
-        let scope = "lemelson-codex-\(mode.rawValue)-"
+        let scope = "lemelson-\(spec.key.rawValue)-\(mode.rawValue)-"
         var rows: [Row] = []
         func add(
             _ part: UsageProviderPage.Part,
@@ -313,7 +315,7 @@ public struct UsageCodexPage {
                                 width: detailWidth))
                         })
                 }
-                if let note = UsageCodexUnattributedRow.text(block.unattributed, spend: spend) {
+                if let note = UsageCodexUnattributedRow.text(block.unattributed, spend: spend, providerName: spec.name) {
                     add(
                         .fact("unattributed"),
                         id: prefix + "unattributed",
@@ -374,7 +376,7 @@ public struct UsageCodexPage {
                 hasControls: false,
                 separatorAfter: false,
                 inCard: false,
-                heightCacheScope: "lemelson-codex-cache",
+                heightCacheScope: "lemelson-\(spec.key.rawValue)-cache",
                 heightFingerprint: fingerprint)]
         } ?? []
     }
@@ -400,13 +402,14 @@ public struct UsageCodexPage {
     }
 
     /// The card style: the account's own tint and badge (the same as on Claude Limits); the block itself
-    /// (an older summary) keeps the Codex tint.
+    /// (an older summary) keeps the provider tint.
     public static func style(
         of entry: UsageProviderBlock,
         position: Int,
-        in block: UsageProviderBlock) -> UsageLimitCardStyle
+        in block: UsageProviderBlock,
+        spec: UsageProviderSpec = .codex) -> UsageLimitCardStyle
     {
-        guard !block.accounts.isEmpty else { return Self.spec.cardStyle }
+        guard !block.accounts.isEmpty else { return spec.cardStyle }
         return UsageLimitCardStyle(account: entry.account, fallbackIndex: Self.colorIndex(of: entry, in: block))
     }
 
@@ -699,13 +702,17 @@ struct UsageCodexUnattributedRow: View {
 
     /// "No account · $18,016 in 180 days: calls before Oct 12 whose Codex logs name no account. Counted in the
     /// totals and the chart, not in any account row." Nil without the accounts split or below 50 cents.
-    static func text(_ unattributed: UsageProviderBlock.Unattributed?, spend: UsageProviderSpend) -> String? {
+    static func text(
+        _ unattributed: UsageProviderBlock.Unattributed?,
+        spend: UsageProviderSpend,
+        providerName: String = "Codex") -> String?
+    {
         guard spend.hasAccounts, let unattributed, unattributed.error == nil,
               let usd = unattributed.usd180d, usd >= 0.5
         else { return nil }
         let until = unattributed.lastAt.map { " before " + UsageFormat.format(Date(timeIntervalSince1970: $0), "MMM d") }
             ?? ""
-        return "No account · \(UsageFormat.usd(usd)) in 180 days: calls\(until) whose Codex logs name no account. "
+        return "No account · \(UsageFormat.usd(usd)) in 180 days: calls\(until) whose \(providerName) logs name no account. "
             + "Counted in the totals and the chart, not in any account row."
     }
 

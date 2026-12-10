@@ -348,6 +348,7 @@ extension StatusItemController {
         switch id.firstPartyProvider {
         case .claude: return .claude
         case .codex: return LemelsonProviderPageState.codex.usesStockTab ? nil : .codex
+        case .antigravity: return LemelsonProviderPageState.antigravity.usesStockTab ? nil : .antigravity
         default: return nil
         }
     }
@@ -449,6 +450,8 @@ extension StatusItemController {
                 return Self.lemelsonPageKey(tab: .claude, mode: mode)
             case .codex where !LemelsonProviderPageState.codex.usesStockTab:
                 return Self.lemelsonPageKey(tab: .codex, mode: mode)
+            case .antigravity where !LemelsonProviderPageState.antigravity.usesStockTab:
+                return Self.lemelsonPageKey(tab: .antigravity, mode: mode)
             default:
                 return provider.rawValue
             }

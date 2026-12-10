@@ -70,9 +70,13 @@ public enum UsageAccountTint: String, CaseIterable, Sendable {
 }
 
 extension UsagePanelState {
-    /// Promote the active account while keeping the remaining cards in their usual order.
+    /// Promote available accounts (active first, then usual order) and move unavailable accounts
+    /// (sign-in rejected / on hold) to the bottom so they stay visually separate from usable accounts.
     public var claudeLimitAccounts: [Account] {
         self.accounts.sorted { lhs, rhs in
+            if lhs.isAuthUnavailable != rhs.isAuthUnavailable {
+                return !lhs.isAuthUnavailable
+            }
             if lhs.isActive != rhs.isActive {
                 return lhs.isActive
             }
@@ -89,7 +93,20 @@ extension UsageLimitCardStyle {
 
     /// A known person's tint and badge (`UsageAccountTint`); anyone else gets the chart color of their
     /// position (`fallbackIndex`) and the first two letters of their name. Shared by Claude and Codex Limits.
+    /// Unavailable accounts (sign-in rejected / on hold) drop their bright tint in favour of a muted grey card.
     public init(account: UsagePanelState.Account, fallbackIndex: Int) {
+        let initials = UsageAccountTint(account: account)?.initials
+            ?? String(account.displayName.prefix(2)).capitalized
+        if account.isAuthUnavailable {
+            self.init(
+                tint: UsagePalette.dynamic(light: 0x8E8E93, dark: 0x6E6E73),
+                washTint: UsagePalette.dynamic(light: 0xB8B8BE, dark: 0x48484A),
+                lightHeaderInk: nil,
+                initials: initials,
+                active: false,
+                muted: true)
+            return
+        }
         if let known = UsageAccountTint(account: account) {
             self.init(
                 tint: known.color,
@@ -102,7 +119,7 @@ extension UsageLimitCardStyle {
                 tint: UsagePalette.account(fallbackIndex),
                 washTint: UsagePalette.accountWash(fallbackIndex),
                 lightHeaderInk: UsagePalette.accountLightHeaderInk(fallbackIndex),
-                initials: String(account.displayName.prefix(2)).capitalized,
+                initials: initials,
                 active: account.isActive)
         }
     }
@@ -118,8 +135,8 @@ extension UsageSeriesColor {
 
 extension UsageLimitCardHeader {
     /// A Claude account's card header: no plan on the right (the three accounts are told apart by name and
-    /// tint), the VPN pause status and the age of an old reading in the top-right corner, and a warning note
-    /// below only when the account needs an action.
+    /// tint), the VPN pause or unavailable status and the age of an old reading in the top-right corner, and a
+    /// warning note below when the account needs an action or is unavailable.
     public init(
         account: UsagePanelState.Account,
         style: UsageLimitCardStyle,
@@ -131,7 +148,9 @@ extension UsageLimitCardHeader {
             name: account.displayName,
             style: style,
             status: account.limitCardStatus,
-            statusAccessibilityLabel: account.limitCardStatus != nil ? "Paused while VPN is on" : nil,
+            statusAccessibilityLabel: account.isAuthUnavailable
+                ? "Account unavailable"
+                : (account.limitCardStatus != nil ? "Paused while VPN is on" : nil),
             measuredAt: account.measuredAt,
             now: now,
             note: account.limitCardNote,
@@ -141,16 +160,27 @@ extension UsageLimitCardHeader {
 }
 
 extension UsagePanelState.Account {
+    /// True when the server rejected this account's saved sign-in (account on hold, logged out, or session expired).
+    public var isAuthUnavailable: Bool {
+        self.lastPoll?.status == "auth_rejected"
+    }
+
+    /// One-line explanation shown in place of stale limit bars when the account is unavailable.
+    public var authUnavailableNote: String? {
+        self.isAuthUnavailable ? "Unavailable · sign-in rejected or account on hold" : nil
+    }
+
     /// The line under a Claude account's name: only what needs an action from me (warnings).
     public var limitCardNote: UsageLimitCardHeader.Note? {
-        if let note = self.unavailableNote ?? (self.lastPoll?.status == "auth_rejected" ? nil : self.actionNote) {
+        if let note = self.unavailableNote ?? self.actionNote {
             return .init(note, isWarning: true)
         }
         return nil
     }
 
-    /// Quiet trailing label in the header's top-right corner when paused by VPN (unless a warning takes precedence).
+    /// Trailing label in the header's top-right corner ("Unavailable" when auth was rejected, else "Paused · VPN").
     public var limitCardStatus: String? {
+        if self.isAuthUnavailable { return "Unavailable" }
         guard self.limitCardNote == nil else { return nil }
         return self.pauseStatus
     }
@@ -170,7 +200,7 @@ extension UsagePanelState.Account {
     var actionNote: String? {
         switch self.lastPoll?.status {
         case "auth_rejected":
-            "Sign-in expired: open it once in Claude Switcher."
+            "Sign-in rejected or account on hold · open in Claude Switcher to re-sign in."
         case "keychain_denied":
             "No Keychain access to read limits."
         case "no_session_cookie", "cookies_unreadable", "no_org":

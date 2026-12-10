@@ -183,7 +183,10 @@ extension UsageStore {
             accounts,
             allVisibleAccounts: projection.visibleAccounts,
             priorSnapshots: priorSnapshots,
-            activeVisibleAccountID: originalVisibleAccountID)
+            activeVisibleAccountID: originalVisibleAccountID,
+            bypassInactiveThrottle: requestedAccountIDs != nil
+                || ProviderInteractionContext.current == .userInitiated
+                || LemelsonCodexRefreshContext.forceInactiveAccounts)
         // Provider-specific by design: Codex fan-out checks the refresh generation before updating account rows.
         guard !Task.isCancelled,
               self.isCurrentProviderRefreshGeneration(.codex, generation: generation)
@@ -764,14 +767,19 @@ extension UsageStore {
         }
     }
 
+    private static let inactiveCodexBackgroundInterval: TimeInterval = 30 * 60 - 20
+
     private func fetchCodexVisibleAccountOutcomes(
         _ accounts: [CodexVisibleAccount],
         allVisibleAccounts: [CodexVisibleAccount],
         priorSnapshots: [CodexAccountUsageSnapshot],
-        activeVisibleAccountID: String?) async
+        activeVisibleAccountID: String?,
+        bypassInactiveThrottle: Bool = false) async
         -> [CodexAccountFetchResult]
     {
-        let requests: [CodexAccountFetchRequest] = accounts.enumerated().map { index, account in
+        let now = Date()
+        var skippedResults: [CodexAccountFetchResult] = []
+        let requests: [CodexAccountFetchRequest] = accounts.enumerated().compactMap { index, account in
             let descriptor =
                 self.providerSpecs[.codex]?.descriptor
                     ?? ProviderDescriptorRegistry
@@ -781,6 +789,28 @@ extension UsageStore {
             let readOnly = Self.codexAccountReadIsReadOnly(
                 account, activeVisibleAccountID: activeVisibleAccountID,
                 pageShowsAllAccounts: StatusItemController.lemelsonCodexPageShowsAllAccounts)
+            let priorSnapshot = Self.codexPriorAccountSnapshot(
+                matching: account,
+                in: priorSnapshots)
+            let limitResetOwnerKey = self.codexLimitResetOwnerKey(
+                forVisibleAccount: account,
+                visibleAccounts: allVisibleAccounts)
+            // lemelson: keep inactive Codex accounts on a 30-minute background cadence while the active
+            // account follows the normal ~5-minute adaptive schedule (menu open / manual refresh bypasses).
+            if readOnly, !bypassInactiveThrottle, !SettingsStore.isRunningTests,
+               let lastUpdated = priorSnapshot?.snapshot?.updatedAt,
+               now.timeIntervalSince(lastUpdated) < Self.inactiveCodexBackgroundInterval
+            {
+                skippedResults.append(CodexAccountFetchResult(
+                    index: index,
+                    account: account,
+                    outcome: nil,
+                    limitResetOwnerKey: limitResetOwnerKey,
+                    pendingWeeklyResetCandidate: priorSnapshot?.weeklyResetCandidate,
+                    withheldSuccess: nil,
+                    readOnly: true))
+                return nil
+            }
             // Spend-controls monthly credit (Business/Enterprise individual cap) is gated on this flag.
             let context = self.makeFetchContext(
                 provider: .codex,
@@ -788,12 +818,6 @@ extension UsageStore {
                 codexActiveSourceOverride: account.selectionSource,
                 includeCredits: true,
                 sourceModeOverride: readOnly ? .oauth : nil)
-            let limitResetOwnerKey = self.codexLimitResetOwnerKey(
-                forVisibleAccount: account,
-                visibleAccounts: allVisibleAccounts)
-            let priorSnapshot = Self.codexPriorAccountSnapshot(
-                matching: account,
-                in: priorSnapshots)
             let trustedBackfillSnapshots =
                 limitResetOwnerKey == nil
                     ? []
@@ -871,8 +895,8 @@ extension UsageStore {
                 }
             }
 
-            var results: [CodexAccountFetchResult] = []
-            results.reserveCapacity(requests.count)
+            var results: [CodexAccountFetchResult] = skippedResults
+            results.reserveCapacity(requests.count + skippedResults.count)
             for await result in group {
                 results.append(result)
             }

@@ -138,6 +138,70 @@ struct LemelsonClaudeLimitOrderTests {
         #expect(strategy.id == "claude.switcher-state")
     }
 
+    @Test
+    func `auth rejected accounts move below available ones, turn muted, and hide weekly bars`() throws {
+        let now = Date(timeIntervalSince1970: 1_795_700_000)
+        let stamp = now.timeIntervalSince1970 - 120
+        let staleWeek: [String: Any] = [
+            "pct": 42.0,
+            "measuredAt": stamp,
+            "resetsAt": stamp + 3 * 86400,
+            "start": stamp - 4 * 86400,
+            "source": "live",
+            "rolled": false,
+        ]
+        let state = try Self.decodeState(accounts: [
+            [
+                "uuid": "rejected-active",
+                "name": "Alpha",
+                "short": "Alpha",
+                "active": true,
+                "lastPoll": ["ts": stamp, "status": "auth_rejected"],
+                "windows": ["7d": staleWeek],
+            ],
+            [
+                "uuid": "healthy",
+                "name": "Beta",
+                "short": "Beta",
+                "active": false,
+                "lastPoll": ["ts": stamp, "status": "ok"],
+                "windows": ["7d": staleWeek],
+            ],
+            [
+                "uuid": "rejected-idle",
+                "name": "Gamma",
+                "short": "Gamma",
+                "active": false,
+                "lastPoll": ["ts": stamp, "status": "auth_rejected"],
+                "windows": ["7d": staleWeek],
+            ],
+        ])
+
+        let ordered = state.claudeLimitAccounts
+        #expect(ordered.map(\.uuid) == ["healthy", "rejected-active", "rejected-idle"])
+
+        let healthy = try #require(ordered.first { $0.uuid == "healthy" })
+        #expect(!healthy.isAuthUnavailable)
+        #expect(healthy.authUnavailableNote == nil)
+        #expect(!UsageLimitCardStyle(account: healthy, in: state).muted)
+
+        let rejected = try #require(ordered.first { $0.uuid == "rejected-active" })
+        #expect(rejected.isAuthUnavailable)
+        #expect(rejected.limitCardStatus == "Unavailable")
+        #expect(rejected.limitCardNote?.isWarning == true)
+        #expect(UsageLimitCardStyle(account: rejected, in: state).muted)
+
+        let overview = UsageOverviewLimitAccount.all(in: state, now: now)
+        #expect(overview.map(\.account.uuid) == ["healthy", "rejected-active", "rejected-idle"])
+        let healthyRow = try #require(overview.first { $0.account.uuid == "healthy" })
+        #expect(healthyRow.unavailableNote == nil)
+        #expect(healthyRow.window != nil)
+        let rejectedRow = try #require(overview.first { $0.account.uuid == "rejected-active" })
+        #expect(rejectedRow.unavailableNote != nil)
+        #expect(rejectedRow.window == nil)
+        #expect(rejectedRow.statusText == "—")
+    }
+
     private static func state(names: [String], active: String) throws -> UsagePanelState {
         let accounts: [[String: Any]] = names.map { name in
             ["uuid": name, "name": name, "short": name, "active": name == active]

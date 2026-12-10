@@ -12,15 +12,16 @@ Screenshots are rendered from made-up demo data.
 
 ## What this build adds
 
+- **Unified Overview + multi-provider pages.** One consistent design across Overview (24h / 14d / 30d combined spend & limits), Claude, Codex and Antigravity (Gemini), with per-account breakdowns.
 - **All Claude accounts at once.** Session, weekly and model-specific weekly limits of every saved account, refreshed in the background.
 - **Who used the limit.** Each bar is split into: you in Claude Code on this Mac, other Claude Code, chat, Cowork.
-- **Forecast, pace and sessions left.** A projection with a range checked against your own past windows; how many full 5-hour sessions are left before the weekly reset.
+- **Forecast, pace, sessions left & reset credits.** A projection with a range checked against your own past windows; how many full 5-hour sessions are left before the weekly reset; advance reminders and guarded auto-redemption for expiring Claude and Codex reset credits.
 - **Spend.** API dollars and tokens per day, by account or by model, for 30 to 180 days; each past week as a part of the weekly limit.
 - **Value.** A full limit at API list prices against the plan price, by month and by week.
 - **Prompt cache.** Share read from the cache and dollars saved, per account.
-- **Antigravity (beta).** Gemini quota, spend by model and plan value on one page.
+- **Antigravity (Gemini) & Codex multi-account.** Per-account 5-hour/weekly quota, spend by model and plan value on dedicated pages.
 - **One detail panel** that opens next to the menu on hover, in place of submenus.
-- **Four pages** on the Claude tab, paged with the left and right arrows: Limits, Spend, Value, and Classic, which is the stock CodexBar card, unchanged.
+- **Four pages** per provider tab, paged with the left and right arrows: Limits, Spend, Value, and Classic, which is the stock CodexBar card, unchanged.
 
 <p>
   <img src="fork/limits-dark.png" width="270" alt="Claude 5-hour and weekly limits of all accounts with pace marks">

@@ -590,7 +590,8 @@ struct AntigravityCLIHTTPSFetchStrategy: ProviderFetchStrategy {
         binary: String,
         environment: [String: String],
         timeout: TimeInterval = 90,
-        versionResolver: AgyVersionResolver = AgyVersionResolver()) async throws -> ProviderFetchResult
+        versionResolver: AgyVersionResolver = AgyVersionResolver(),
+        ambientAccountEmail: (@Sendable () async -> String?)? = nil) async throws -> ProviderFetchResult
     {
         let environment = Self.childEnvironment(environment)
         let directory = FileManager.default.temporaryDirectory
@@ -598,13 +599,107 @@ struct AntigravityCLIHTTPSFetchStrategy: ProviderFetchStrategy {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
+        // lemelson: `agy -p /usage` omits account email; verify the ambient active account before and after
+        // the subprocess so a stable account is attributed accurately while a mid-switch run stays identity-free.
+        let resolveEmail: @Sendable () async -> String? = ambientAccountEmail ?? {
+            await Self.resolveAmbientCLIHostAccountEmail(environment: environment)
+        }
+        let emailBefore = await resolveEmail()
         let snapshot = try await Self.runPrintUsage(
             binary: binary,
             environment: environment,
             directory: directory,
             timeout: timeout,
             versionResolver: versionResolver)
-        return try self.makeResult(usage: snapshot.toUsageSnapshot(), sourceLabel: Self.sourceLabel)
+        let emailAfter = await resolveEmail()
+        let verifiedEmail: String? = if let before = AntigravityScopedAgyStaging.normalizedEmail(emailBefore),
+                                        let after = AntigravityScopedAgyStaging.normalizedEmail(emailAfter),
+                                        before == after
+        {
+            before
+        } else {
+            nil
+        }
+        let attributed: AntigravityStatusSnapshot = if snapshot.accountEmail == nil, let verifiedEmail {
+            snapshot.withIdentity(from: AntigravityStatusSnapshot(
+                modelQuotas: [],
+                accountEmail: verifiedEmail,
+                accountPlan: nil,
+                source: snapshot.source))
+        } else {
+            snapshot
+        }
+        return try self.makeResult(usage: attributed.toUsageSnapshot(), sourceLabel: Self.sourceLabel)
+    }
+
+    // lemelson: parse the account email from agy's keyring (`go-keyring-base64:<b64>`) or fallback token JSON.
+    static func parseAmbientCredentialEmail(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let prefix = "go-keyring-base64:"
+        let data: Data
+        if trimmed.hasPrefix(prefix) {
+            trimmed = String(trimmed.dropFirst(prefix.count))
+            guard let decoded = Data(base64Encoded: trimmed) else { return nil }
+            data = decoded
+        } else {
+            data = Data(trimmed.utf8)
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let direct = (object["id_token_email"] as? String) ?? (object["email"] as? String)
+        if let normalized = AntigravityScopedAgyStaging.normalizedEmail(direct) {
+            return normalized
+        }
+        if let idToken = object["id_token"] as? String,
+           let claimEmail = AntigravityOAuthCredentials.email(fromIDToken: idToken)
+        {
+            return AntigravityScopedAgyStaging.normalizedEmail(claimEmail)
+        }
+        return nil
+    }
+
+    // lemelson: read the active ambient account email that `agy` uses on this host (Keychain on macOS when
+    // using the real HOME without SSH_TTY, otherwise agy's fallback token files under HOME). Never logs secrets.
+    static func resolveAmbientCLIHostAccountEmail(environment: [String: String]) async -> String? {
+        let realHome = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let effectiveHome = environment["HOME"]?.trimmedNonEmpty.map {
+            URL(fileURLWithPath: $0).standardizedFileURL.path
+        } ?? realHome
+        let forceFileStorage = environment["SSH_TTY"]?.trimmedNonEmpty != nil
+
+        #if os(macOS)
+        if effectiveHome == realHome, !forceFileStorage {
+            if let result = try? await SubprocessRunner.run(
+                binary: "/usr/bin/security",
+                arguments: ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+                environment: environment,
+                timeout: 2.0,
+                maxOutputBytes: 65_536,
+                standardInput: FileHandle.nullDevice,
+                label: "antigravity-cli-ambient-identity"),
+                let email = Self.parseAmbientCredentialEmail(result.stdout)
+            {
+                return email
+            }
+        }
+        #endif
+
+        let homeURL = URL(fileURLWithPath: effectiveHome, isDirectory: true)
+        let fallbackPaths = [
+            AntigravityScopedAgyStaging.tokenRelativePath,
+            ".gemini/jetski-standalone-oauth-token",
+        ]
+        for relativePath in fallbackPaths {
+            let url = homeURL.appendingPathComponent(relativePath)
+            if let text = try? String(contentsOf: url, encoding: .utf8),
+               let email = Self.parseAmbientCredentialEmail(text)
+            {
+                return email
+            }
+        }
+        return nil
     }
 
     static func runPrintUsage(

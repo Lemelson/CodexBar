@@ -787,4 +787,49 @@ extension AntigravityCLIHTTPSFetchStrategyTests {
         ]
         return try #require(String(data: JSONSerialization.data(withJSONObject: report), encoding: .utf8))
     }
+
+    @Test
+    func `print usage attaches verified ambient email and rejects mid flight account switch`() async throws {
+        let report = try Self.reportJSON(fraction: 0.99)
+        let fixture = try Self.printExecutable("""
+        /bin/cat <<'REPORT'
+        \(report)
+        REPORT
+        """, version: "1.2.2")
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+
+        // 1. Stable ambient email before and after `agy -p /usage` -> attributed to that account.
+        let stable = try await AntigravityCLIHTTPSFetchStrategy().fetchPrintUsage(
+            binary: fixture.binary.path,
+            environment: fixture.environment,
+            ambientAccountEmail: { "Beta@Example.com" })
+        #expect(stable.usage.identity?.accountEmail == "beta@example.com")
+
+        // 2. Account switches mid-flight (different email before vs after) -> stays identity-free.
+        actor Sequence {
+            var values: [String?]
+            init(_ values: [String?]) { self.values = values }
+            func next() -> String? { self.values.isEmpty ? nil : self.values.removeFirst() }
+        }
+        let seq = Sequence(["alpha@example.com", "beta@example.com"])
+        let switched = try await AntigravityCLIHTTPSFetchStrategy().fetchPrintUsage(
+            binary: fixture.binary.path,
+            environment: fixture.environment,
+            ambientAccountEmail: { await seq.next() })
+        #expect(switched.usage.identity?.accountEmail == nil)
+
+        // 3. Parsing agy's go-keyring-base64 payload and fallback token file under HOME.
+        let payload = #"{"auth_method":"consumer","id_token_email":"Keyring@Example.com"}"#
+        let encoded = "go-keyring-base64:" + Data(payload.utf8).base64EncodedString()
+        #expect(AntigravityCLIHTTPSFetchStrategy.parseAmbientCredentialEmail(encoded) == "keyring@example.com")
+
+        let tokenURL = fixture.directory.appendingPathComponent(AntigravityScopedAgyStaging.tokenRelativePath)
+        try FileManager.default.createDirectory(
+            at: tokenURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"id_token_email":"FileToken@Example.com"}"#.utf8).write(to: tokenURL)
+        let fromFile = try await AntigravityCLIHTTPSFetchStrategy().fetchPrintUsage(
+            binary: fixture.binary.path,
+            environment: fixture.environment)
+        #expect(fromFile.usage.identity?.accountEmail == "filetoken@example.com")
+    }
 }

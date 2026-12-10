@@ -94,8 +94,8 @@ public struct UsageOverviewLimitAccount: Identifiable, Sendable, Equatable {
         codexPrivateNames: [String: String]? = nil) -> [UsageOverviewLimitAccount]
     {
         var result: [UsageOverviewLimitAccount] = []
-        for account in state.accounts {
-            let note = account.unavailableNote
+        for account in state.claudeLimitAccounts {
+            let note = account.unavailableNote ?? account.authUnavailableNote
             result.append(UsageOverviewLimitAccount(
                 provider: .claude,
                 account: account,
@@ -112,7 +112,8 @@ public struct UsageOverviewLimitAccount: Identifiable, Sendable, Equatable {
                 // The Codex tab's own entries: live readings merged in, active first, names hidden when asked.
                 Self.codexEntries(of: block, live: codexLive, privateNames: codexPrivateNames)
             } else {
-                block.accounts.isEmpty ? [block] : block.accounts
+                // Antigravity uses the same multi-account ordering and privacy projection as its own tab.
+                Self.codexEntries(of: block, live: [:], privateNames: codexPrivateNames != nil ? [:] : nil)
             }
             for entry in entries {
                 let note = (entry.error ?? block.error).map { _ in "\(spec.name)'s data could not be read this time." }
